@@ -8,7 +8,7 @@
 
 OpenJDK、FRP 及其他第三方组件保留各自的版权、许可证与分发要求，不因本项目采用 AGPL-3.0 而改变。
 
-在 Android 手机 / 平板上运行 **Minecraft Java 版服务器**的应用。内置 Android 原生 OpenJDK 21/25，Java 8/17 首次使用按需下载并校验，之后可以离线使用。支持 Vanilla / Paper / **Folia** / Fabric / Forge / **NeoForge**，提供完整服务端包导入、独立管理主页、文件管理、玩家权限、模组/插件、世界备份、日志和定时任务。
+在 Android 手机 / 平板上运行 **Minecraft Java 版服务器**的应用。内置 Android 原生 OpenJDK 21/25，Java 8/17 首次使用按需下载并校验，之后可以离线使用。支持 Vanilla / Paper / **Purpur** / **Folia** / Fabric / Forge / **NeoForge**，提供向导式建服、完整服务端包导入、独立管理主页、文件管理、玩家权限、模组/插件、世界备份、日志和定时任务。
 
 ## 运行原理（无任何模拟层）
 
@@ -36,6 +36,7 @@ OpenJDK、FRP 及其他第三方组件保留各自的版权、许可证与分发
 |---|---|---|
 | Vanilla | piston-meta（Mojang 官方） | 1.17+ release |
 | Paper | fill.papermc.io v3 | build 自动选最新 |
+| Purpur | api.purpurmc.org v2 | Paper 高可定制分支，自动选最新成功 build 并校验 MD5 |
 | Folia | fill.papermc.io v3 | 区域化多线程的 Paper 分支 |
 | Fabric | meta.fabricmc.net | 自动附带原版 server.jar |
 | Forge | maven.minecraftforge.net | 1.18+，安装器在设备上执行 |
@@ -89,7 +90,7 @@ OpenJDK、FRP 及其他第三方组件保留各自的版权、许可证与分发
 ## 使用
 
 1. 安装 APK，首次进入会请求通知权限（前台服务保活需要）。
-2. 首页 → 服务器管理：新建服务器选择核心/版本，完整包使用「导入整包」。点击实例的「管理面板」进入各功能，启动设置可随时修改，下次启动生效。
+2. 首页 → 服务器管理：点击「新建服务器」按向导选择核心/版本（或导入本地核心/安装器 JAR）、配置名称与内存、存储位置、基础世界项及可选预装 Modrinth 模组/插件；完整包使用「导入整包」。点击实例的「管理面板」进入各功能，启动设置可随时修改，下次启动生效。
 3. 首次启动会弹出 Mojang EULA 确认。
 4. 控制台实时收发：输入 `list`、`say hi`、`stop` 等；工具栏支持优雅停止与强制结束。
 5. Forge/NeoForge 创建后自动在设备上跑安装器（需联网拉依赖），完成后即可启动。
@@ -134,7 +135,7 @@ OpenJDK、FRP 及其他第三方组件保留各自的版权、许可证与分发
 
 1. 准备自建或服务商提供的 frps 节点，取得节点地址、控制端口、Token 和可用的远程端口。
 2. 启动手机上的 Minecraft 服务器，本地端口填写实例 `server.properties` 的 `server-port`（默认 25565）；`server-ip` 保持留空以接受本地回环连接。
-3. 填写 FRP 配置并启动穿透。隧道名称在同一节点上必须唯一；节点要求 `user` 前缀时填写对应值。
+3. 填写 FRP 配置（或点击「粘贴配置文件自动填入」，支持解析标准 INI / TOML / JSON 片段并自动填充，同时可切换 TLS 开关）并启动穿透。隧道名称在同一节点上必须唯一；节点要求 `user` 前缀时填写对应值。
 4. 显示「隧道已建立」后复制公网联机地址给玩家。节点防火墙和安全组需要开放远程 TCP 端口。
 5. 隧道独立于 MC 服务器运行，结束联机后在页面或通知中「停止穿透」。退出页面不会停止；应用进程被系统终止后需要手动重启穿透。
 
@@ -175,7 +176,7 @@ app/src/main/java/com/mcmobile/server/
   core/console/              LocalSocket 控制台桥（服务端 + UI 会话）
   core/props/                server.properties 解析
   core/                      EULA / 版本兼容 / 核心下载安装编排
-  data/                      实例模型与存储、五类型元数据 API
+  data/                      实例模型与存储、服务端元数据 API
   service/                   :server 前台服务（进程隔离）
   ui/                        Compose 界面
 ```

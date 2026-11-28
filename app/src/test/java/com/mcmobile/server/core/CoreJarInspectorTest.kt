@@ -60,6 +60,32 @@ class CoreJarInspectorTest {
     }
 
     @Test
+    fun purpurJar_isDistinguishedFromPaper() {
+        val jar = makeJar(
+            "purpur-1.21.4-2416.jar",
+            mapOf(
+                "version.json" to """{"id":"1.21.4","java_version":21}""",
+                "META-INF/versions.list" to "deadbeef\t1.21.4\t1.21.4/purpur-1.21.4.jar\n",
+            ),
+        )
+        val d = CoreJarInspector.detect(jar)!!
+        assertEquals("1.21.4", d.mcVersion)
+        assertEquals(21, d.requiredJava)
+        assertEquals(CoreJarInspector.Kind.PURPUR, d.kind)
+
+        // Purpur 实际 Paperclip 构建的 versions.list 常沿用 paper-<ver>.jar，但 patches/libraries 含 purpur
+        val paperclipPurpur = makeJar(
+            "renamed-core.jar",
+            mapOf(
+                "version.json" to """{"id":"1.21.4","java_version":21}""",
+                "META-INF/versions.list" to "deadbeef\t1.21.4\t1.21.4/paper-1.21.4.jar\n",
+                "META-INF/patches.list" to "abc\torg.purpurmc.purpur:purpur-server\n",
+            ),
+        )
+        assertEquals(CoreJarInspector.Kind.PURPUR, CoreJarInspector.detect(paperclipPurpur)!!.kind)
+    }
+
+    @Test
     fun vanillaJar_isIdentified() {
         val jar = makeJar(
             "server.jar",

@@ -40,6 +40,7 @@ class InstanceRepository(private val context: Context) {
         if (!f.exists()) {
             _instances.value = emptyList()
             _loadError.value = null
+            cleanupAbandonedStaging(emptyList())
             return@withContext
         }
         val text = runCatching { f.readText() }.getOrNull()
@@ -52,6 +53,7 @@ class InstanceRepository(private val context: Context) {
         if (parsed != null) {
             _instances.value = parsed
             _loadError.value = null
+            cleanupAbandonedStaging(parsed)
             return@withContext
         }
         // 清单是存档目录的唯一索引：损坏时只备份、不静默清空后覆盖
@@ -76,6 +78,128 @@ class InstanceRepository(private val context: Context) {
         InstanceManifest.writeAtomically(manifestFile(), InstanceManifest.encode(_instances.value))
     }
 
+    /**
+     * 分配不冲突的新实例目录（暂不写入 instances.json，供向导在核心和属性准备完成后再原子登记）。
+     */
+    suspend fun allocateStaging(
+        name: String,
+        type: ServerType,
+        mcVersion: String,
+        coreVersion: String?,
+        maxHeapMb: Int,
+        javaMajor: Int,
+        storage: StorageKind = StorageKind.INTERNAL,
+        externalRoot: String? = null,
+    ): Pair<ServerInstance, File> = mutex.withLock {
+        withContext(Dispatchers.IO) {
+            require(storage != StorageKind.EXTERNAL || !externalRoot.isNullOrBlank()) { "外部存储必须选择有效目录" }
+            val resolvedExternalRoot = externalRoot?.takeIf { storage == StorageKind.EXTERNAL }
+            val existingNames = _instances.value.map { it.dirName.lowercase() }.toSet()
+            var uid = UUID.randomUUID().toString()
+            var dirName = sanitize("$type-$mcVersion-${uid.take(8)}").lowercase()
+            var dir = InstancePaths.resolve(context.filesDir, storage, dirName, resolvedExternalRoot)
+            var attempts = 0
+            while ((dir.exists() || dirName in existingNames) && attempts < 16) {
+                uid = UUID.randomUUID().toString()
+                dirName = sanitize("$type-$mcVersion-${uid.take(8)}").lowercase()
+                dir = InstancePaths.resolve(context.filesDir, storage, dirName, resolvedExternalRoot)
+                attempts++
+            }
+            check(!dir.exists()) { "无法分配不冲突的实例目录：${dir.absolutePath}" }
+            val instance = ServerInstance(
+                id = uid,
+                name = name.ifBlank { "$type-$mcVersion" },
+                type = type,
+                mcVersion = mcVersion,
+                coreVersion = coreVersion,
+                dirName = dirName,
+                storage = storage,
+                externalRoot = resolvedExternalRoot,
+                maxHeapMb = maxHeapMb,
+                javaMajor = javaMajor,
+                createdMs = System.currentTimeMillis(),
+                installed = type != ServerType.FORGE && type != ServerType.NEOFORGE,
+            )
+            check(dir.mkdirs()) { "无法创建实例目录：${dir.absolutePath}" }
+            File(dir, STAGING_MARKER).writeText(uid)
+            recordPendingStaging(dir)
+            File(dir, "mods").mkdirs()
+            File(dir, "config").mkdirs()
+            instance to dir
+        }
+    }
+
+    /** 将核心与配置均已就绪的新实例原子写入标记与清单，使其对首页可见。 */
+    suspend fun commitNewInstance(instance: ServerInstance): ServerInstance = mutex.withLock {
+        withContext(Dispatchers.IO) {
+            val dir = instanceDir(instance)
+            require(dir.isDirectory) { "实例目录不存在：${dir.absolutePath}" }
+            InstanceMarkers.write(dir, instance)
+            val next = _instances.value + instance
+            InstanceManifest.writeAtomically(manifestFile(), InstanceManifest.encode(next))
+            _instances.value = next
+            File(dir, STAGING_MARKER).delete()
+            removePendingStaging(dir)
+            instance
+        }
+    }
+
+    suspend fun discardStaging(dir: File) = mutex.withLock {
+        withContext(Dispatchers.IO) {
+            runCatching { dir.deleteRecursively() }
+            removePendingStaging(dir)
+        }
+    }
+
+    private fun pendingStagingFile(): File = File(context.filesDir, ".mcs-pending-staging")
+
+    private fun recordPendingStaging(dir: File) {
+        runCatching {
+            val f = pendingStagingFile()
+            val existing = if (f.isFile) f.readLines().filter { it.isNotBlank() }.toMutableSet() else mutableSetOf()
+            existing.add(dir.absolutePath)
+            f.writeText(existing.joinToString("\n"))
+        }
+    }
+
+    private fun removePendingStaging(dir: File) {
+        runCatching {
+            val f = pendingStagingFile()
+            if (!f.isFile) return
+            val remaining = f.readLines().filter { it.isNotBlank() && it != dir.absolutePath }
+            if (remaining.isEmpty()) f.delete() else f.writeText(remaining.joinToString("\n"))
+        }
+    }
+
+    /** 启动时清理因进程被强杀而遗留的未登记暂存目录（仅清理带有 .mcs-staging 标记且不在清单中的目录）。 */
+    private fun cleanupAbandonedStaging(known: List<ServerInstance>) {
+        val knownPaths = known.mapNotNull { runCatching { instanceDir(it).canonicalPath }.getOrNull() }.toSet()
+        val candidates = linkedSetOf<File>()
+        serversRoot().listFiles()?.filter { it.isDirectory }?.forEach { candidates.add(it) }
+        val pendingFile = pendingStagingFile()
+        if (pendingFile.isFile) {
+            runCatching { pendingFile.readLines() }.getOrNull()
+                ?.filter { it.isNotBlank() }
+                ?.forEach { candidates.add(File(it)) }
+        }
+        val stillPending = mutableListOf<String>()
+        for (dir in candidates) {
+            val canonical = runCatching { dir.canonicalPath }.getOrNull() ?: continue
+            if (canonical in knownPaths) continue
+            val marker = File(dir, STAGING_MARKER)
+            if (marker.isFile) {
+                val deleted = runCatching { dir.deleteRecursively() }.getOrDefault(false)
+                if (!deleted && dir.exists()) stillPending.add(dir.absolutePath)
+            }
+        }
+        if (pendingFile.isFile) {
+            runCatching {
+                if (stillPending.isEmpty()) pendingFile.delete()
+                else pendingFile.writeText(stillPending.joinToString("\n"))
+            }
+        }
+    }
+
     suspend fun create(
         name: String,
         type: ServerType,
@@ -87,31 +211,50 @@ class InstanceRepository(private val context: Context) {
         /** EXTERNAL 时为用户所选目录的绝对路径 */
         externalRoot: String? = null,
     ): ServerInstance = mutex.withLock {
-        val uid = UUID.randomUUID().toString()
-        val instance = ServerInstance(
-            id = uid,
-            name = name.ifBlank { "$type-$mcVersion" },
-            type = type,
-            mcVersion = mcVersion,
-            coreVersion = coreVersion,
-            dirName = sanitize("$type-$mcVersion-${uid.take(4)}").lowercase(),
-            storage = storage,
-            externalRoot = externalRoot?.takeIf { storage == StorageKind.EXTERNAL },
-            maxHeapMb = maxHeapMb,
-            javaMajor = javaMajor,
-            createdMs = System.currentTimeMillis(),
-            installed = type != ServerType.FORGE && type != ServerType.NEOFORGE,
-        )
-        val dir = instanceDir(instance)
-        // 外部目录可能因权限/拔卡/只读卷建不出来；这种失败必须当场抛出，
-        // 否则清单里会留下一个指向空目录的实例，用户点启动才知道出问题
-        check(dir.isDirectory || dir.mkdirs()) { "无法创建实例目录：${dir.absolutePath}" }
-        File(dir, "mods").mkdirs()
-        File(dir, "config").mkdirs()
-        InstanceMarkers.write(dir, instance)
-        _instances.value = _instances.value + instance
-        persist()
-        instance
+        withContext(Dispatchers.IO) {
+            require(storage != StorageKind.EXTERNAL || !externalRoot.isNullOrBlank()) { "外部存储必须选择有效目录" }
+            val resolvedExternalRoot = externalRoot?.takeIf { storage == StorageKind.EXTERNAL }
+            val existingNames = _instances.value.map { it.dirName.lowercase() }.toSet()
+            var uid = UUID.randomUUID().toString()
+            var dirName = sanitize("$type-$mcVersion-${uid.take(8)}").lowercase()
+            var dir = InstancePaths.resolve(context.filesDir, storage, dirName, resolvedExternalRoot)
+            var attempts = 0
+            while ((dir.exists() || dirName in existingNames) && attempts < 16) {
+                uid = UUID.randomUUID().toString()
+                dirName = sanitize("$type-$mcVersion-${uid.take(8)}").lowercase()
+                dir = InstancePaths.resolve(context.filesDir, storage, dirName, resolvedExternalRoot)
+                attempts++
+            }
+            check(!dir.exists()) { "无法分配不冲突的实例目录：${dir.absolutePath}" }
+            val instance = ServerInstance(
+                id = uid,
+                name = name.ifBlank { "$type-$mcVersion" },
+                type = type,
+                mcVersion = mcVersion,
+                coreVersion = coreVersion,
+                dirName = dirName,
+                storage = storage,
+                externalRoot = resolvedExternalRoot,
+                maxHeapMb = maxHeapMb,
+                javaMajor = javaMajor,
+                createdMs = System.currentTimeMillis(),
+                installed = type != ServerType.FORGE && type != ServerType.NEOFORGE,
+            )
+            // 外部目录可能因权限/拔卡/只读卷建不出来；且持久化失败时回滚新建目录，不留脏状态
+            check(dir.mkdirs()) { "无法创建实例目录：${dir.absolutePath}" }
+            try {
+                File(dir, "mods").mkdirs()
+                File(dir, "config").mkdirs()
+                InstanceMarkers.write(dir, instance)
+                val next = _instances.value + instance
+                InstanceManifest.writeAtomically(manifestFile(), InstanceManifest.encode(next))
+                _instances.value = next
+                instance
+            } catch (t: Throwable) {
+                runCatching { dir.deleteRecursively() }
+                throw t
+            }
+        }
     }
 
     suspend fun update(instance: ServerInstance) = mutex.withLock {
@@ -211,6 +354,8 @@ class InstanceRepository(private val context: Context) {
     private fun sanitize(s: String): String = s.replace(Regex("[^A-Za-z0-9._-]"), "-")
 
     companion object {
+        private const val STAGING_MARKER = ".mcs-staging"
+
         @Volatile
         private var instance: InstanceRepository? = null
 

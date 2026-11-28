@@ -1,6 +1,7 @@
 package com.mcmobile.server.data.api
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -44,5 +45,32 @@ class CoreApiUrlTest {
         )
         assertEquals("0.20.0", CoreApi.newestStable(allUnstable))
         assertEquals(null, CoreApi.newestStable(emptyList()))
+    }
+
+    @Test
+    fun purpurDownloadUrl_andMetadataParsing() {
+        assertEquals(
+            "https://api.purpurmc.org/v2/purpur/1.21.4/2416/download",
+            CoreApi.purpurDownloadUrl("1.21.4", "2416"),
+        )
+        val versions = CoreApi.parsePurpurVersions(
+            """{"project":"purpur","versions":["1.14.1","1.21.1","1.21.4-rc1","25w02a","1.21.4","1.21.1"]}""",
+        )
+        assertEquals(listOf("1.21.4", "1.21.1", "1.14.1"), versions)
+
+        val dl = CoreApi.parsePurpurLatestBuild(
+            "1.21.4",
+            """{"project":"purpur","version":"1.21.4","build":"2416","result":"SUCCESS","md5":"0123456789abcdef0123456789abcdef"}""",
+        )
+        assertEquals("2416", dl.build)
+        assertEquals("0123456789abcdef0123456789abcdef", dl.md5)
+        assertEquals("https://api.purpurmc.org/v2/purpur/1.21.4/2416/download", dl.url)
+
+        assertThrows(IllegalStateException::class.java) {
+            CoreApi.parsePurpurLatestBuild(
+                "1.21.4",
+                """{"build":"2417","result":"FAILURE","md5":"deadbeef"}""",
+            )
+        }
     }
 }

@@ -75,9 +75,19 @@ class LaunchSpecBuilderTest {
         // 内置 JVM 的 java.version 是 "25.0.5-internal"，不关掉这个校验服务器会直接退出
         assertTrue(build(ServerType.PAPER, "26.2", 25)!!.jvmOpts.contains("-DPaper.IgnoreJavaVersion=true"))
         assertTrue(build(ServerType.FOLIA, "26.2", 25)!!.jvmOpts.contains("-DPaper.IgnoreJavaVersion=true"))
+        assertTrue(build(ServerType.PURPUR, "1.21.4", 21)!!.jvmOpts.contains("-DPaper.IgnoreJavaVersion=true"))
         // 其余核心不该带这个 Paper 专有属性
         assertFalse(build(ServerType.VANILLA, "1.21.1", 21)!!.jvmOpts.contains("-DPaper.IgnoreJavaVersion=true"))
         assertFalse(build(ServerType.FABRIC, "1.21.1", 21)!!.jvmOpts.contains("-DPaper.IgnoreJavaVersion=true"))
+    }
+
+    @Test
+    fun purpurUsesJarLaunchPath() {
+        val spec = build(ServerType.PURPUR, "1.21.4", 21)
+        assertNotNull(spec)
+        assertEquals("io.papermc.paperclip.Main", spec!!.mainClass)
+        assertEquals(listOf("nogui"), spec.args)
+        assertEquals(21, spec.javaMajor)
     }
 
     @Test

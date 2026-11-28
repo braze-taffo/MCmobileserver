@@ -4,6 +4,7 @@ import com.mcmobile.server.core.McVersions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -36,6 +37,7 @@ object CoreApi {
         url: String,
         target: File,
         expectedSha256: String? = null,
+        expectedMd5: String? = null,
         onProgress: (Long, Long) -> Unit = { _, _ -> },
     ): File = withContext(Dispatchers.IO) {
         val resp = http.newCall(Request.Builder().url(url).build()).execute()
@@ -45,35 +47,52 @@ object CoreApi {
             val total = body.contentLength()
             target.parentFile?.mkdirs()
             val tmp = File(target.parentFile, target.name + ".part")
-            body.byteStream().use { input ->
-                tmp.outputStream().use { out ->
-                    val buf = ByteArray(1 shl 16)
-                    var done = 0L
-                    while (true) {
-                        val n = input.read(buf)
-                        if (n < 0) break
-                        out.write(buf, 0, n)
-                        done += n
-                        onProgress(done, total)
+            try {
+                body.byteStream().use { input ->
+                    tmp.outputStream().use { out ->
+                        val buf = ByteArray(1 shl 16)
+                        var done = 0L
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            out.write(buf, 0, n)
+                            done += n
+                            onProgress(done, total)
+                        }
                     }
                 }
-            }
-            if (expectedSha256 != null) {
-                val digest = java.security.MessageDigest.getInstance("SHA-256")
-                tmp.inputStream().use { input ->
-                    val buf = ByteArray(1 shl 16)
-                    while (true) {
-                        val n = input.read(buf)
-                        if (n < 0) break
-                        digest.update(buf, 0, n)
-                    }
+                if (expectedSha256 != null) {
+                    val actual = fileDigest(tmp, "SHA-256")
+                    check(actual.equals(expectedSha256, ignoreCase = true)) { "校验失败 sha256=$actual" }
                 }
-                val actual = digest.digest().joinToString("") { "%02x".format(it) }
-                check(actual == expectedSha256) { "校验失败 sha256=$actual" }
+                if (expectedMd5 != null) {
+                    val actual = fileDigest(tmp, "MD5")
+                    check(actual.equals(expectedMd5, ignoreCase = true)) { "校验失败 md5=$actual" }
+                }
+                java.nio.file.Files.move(
+                    tmp.toPath(),
+                    target.toPath(),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                )
+                target
+            } catch (t: Throwable) {
+                tmp.delete()
+                throw t
             }
-            check(tmp.renameTo(target)) { "重命名失败: $tmp" }
-            target
         }
+    }
+
+    private fun fileDigest(file: File, algorithm: String): String {
+        val digest = java.security.MessageDigest.getInstance(algorithm)
+        file.inputStream().use { input ->
+            val buf = ByteArray(1 shl 16)
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                digest.update(buf, 0, n)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
     // ---------- Vanilla (Mojang piston-meta) ----------
@@ -143,6 +162,47 @@ object CoreApi {
             build = b["id"]?.jsonPrimitive?.content,
         )
     }
+
+    // ---------- Purpur ----------
+
+    private const val PURPUR = "https://api.purpurmc.org/v2/purpur"
+
+    fun purpurDownloadUrl(mcVersion: String, build: String): String =
+        "$PURPUR/$mcVersion/$build/download"
+
+    internal fun parsePurpurVersions(body: String): List<String> {
+        val root = json.parseToJsonElement(body).jsonObject
+        return root["versions"]?.jsonArray
+            ?.mapNotNull { it.jsonPrimitive.contentOrNull }
+            ?.filter { McVersions.isRelease(it) && McVersions.isSupported(it) }
+            ?.distinct()
+            ?.sortedWith { a, b -> McVersions.compare(b, a) }
+            ?: emptyList()
+    }
+
+    internal fun parsePurpurLatestBuild(mcVersion: String, body: String): CoreDownload {
+        val root = json.parseToJsonElement(body).jsonObject
+        val build = root["build"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+            ?: error("找不到 Purpur $mcVersion 的最新构建")
+        val result = root["result"]?.jsonPrimitive?.contentOrNull
+        check(result == null || result.equals("SUCCESS", ignoreCase = true)) {
+            "Purpur $mcVersion 最新构建 #$build 状态异常（$result）"
+        }
+        val md5 = root["md5"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+        return CoreDownload(
+            url = purpurDownloadUrl(mcVersion, build),
+            sha256 = null,
+            fileName = "purpur-$mcVersion-$build.jar",
+            sizeBytes = null,
+            build = build,
+            md5 = md5,
+        )
+    }
+
+    suspend fun purpurVersions(): List<String> = parsePurpurVersions(get(PURPUR))
+
+    suspend fun purpurDownload(mcVersion: String): CoreDownload =
+        parsePurpurLatestBuild(mcVersion, get("$PURPUR/$mcVersion/latest"))
 
     // ---------- Fabric ----------
 
@@ -243,5 +303,6 @@ object CoreApi {
         val fileName: String,
         val sizeBytes: Long?,
         val build: String?,
+        val md5: String? = null,
     )
 }

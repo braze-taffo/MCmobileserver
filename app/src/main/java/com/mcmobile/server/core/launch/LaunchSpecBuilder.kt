@@ -60,7 +60,7 @@ object LaunchSpecBuilder {
             instance.launchArgsFile != null -> argLaunch(confined(instance.launchArgsFile))
             instance.launchJar != null -> jarLaunch(confined(instance.launchJar))
             else -> when (instance.type) {
-            ServerType.VANILLA, ServerType.PAPER, ServerType.FOLIA -> {
+            ServerType.VANILLA, ServerType.PAPER, ServerType.FOLIA, ServerType.PURPUR -> {
                 val jar = findCoreJar(dir)
                     ?: throw IllegalStateException("实例目录中没有服务器核心 jar（server.jar）")
                 jarLaunch(jar)
@@ -83,7 +83,7 @@ object LaunchSpecBuilder {
         // 移动版 OpenJDK，运行时版本串形如 "25.0.5-internal"，会被判成 "non official version"
         // 直接拒绝启动。该校验针对上游 GA 构建，对随应用分发的 JVM 不适用，按官方支持的方式关掉。
         val coreJvmOpts = when (instance.type) {
-            ServerType.PAPER, ServerType.FOLIA -> listOf("-DPaper.IgnoreJavaVersion=true")
+            ServerType.PAPER, ServerType.FOLIA, ServerType.PURPUR -> listOf("-DPaper.IgnoreJavaVersion=true")
             else -> emptyList()
         }
 

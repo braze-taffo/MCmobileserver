@@ -7,6 +7,7 @@ enum class ServerType(val label: String) {
     VANILLA("Vanilla 原版"),
     PAPER("Paper"),
     FOLIA("Folia"),
+    PURPUR("Purpur"),
     FABRIC("Fabric"),
     FORGE("Forge"),
     NEOFORGE("NeoForge"),

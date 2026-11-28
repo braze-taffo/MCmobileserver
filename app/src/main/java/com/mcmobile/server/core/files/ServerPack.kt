@@ -80,6 +80,7 @@ object ServerPack {
             preferred?.name?.contains("forge", true) == true -> ServerType.FORGE
             preferred?.name?.contains("paper", true) == true -> ServerType.PAPER
             preferred?.name?.contains("folia", true) == true -> ServerType.FOLIA
+            preferred?.name?.contains("purpur", true) == true -> ServerType.PURPUR
             preferred != null -> ServerType.VANILLA
             else -> null
         }

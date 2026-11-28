@@ -2,6 +2,9 @@ package com.mcmobile.server.core
 
 import android.content.Context
 import com.mcmobile.server.core.console.ConsoleSession
+import com.mcmobile.server.core.launch.ManifestReader
+import com.mcmobile.server.core.manage.AddonInstall
+import com.mcmobile.server.core.manage.Addons
 import com.mcmobile.server.core.storage.StorageLocation
 import com.mcmobile.server.data.InstanceRepository
 import com.mcmobile.server.data.ServerInstance
@@ -19,8 +22,24 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 
-/** 下载核心文件到实例目录（Vanilla/Paper/Folia/Fabric 完成即用；Forge/NeoForge 还需跑安装器） */
+/** 下载核心文件到实例目录（Vanilla/Paper/Folia/Purpur/Fabric 完成即用；Forge/NeoForge 还需跑安装器） */
 class CoreInstaller(private val context: Context, private val repo: InstanceRepository) {
+
+    enum class InstallOutcome { READY, NEED_INSTALLER, FAILED }
+
+    data class AddonSearchState(
+        val query: String = "",
+        val hits: List<Addons.Hit> = emptyList(),
+        val error: String? = null,
+        val loading: Boolean = false,
+    )
+
+    data class AddonInstallOutcome(
+        val projectId: String,
+        val title: String,
+        val success: Boolean,
+        val message: String,
+    )
 
     sealed interface Progress {
         data class Downloading(val message: String, val done: Long, val total: Long) : Progress
@@ -44,10 +63,23 @@ class CoreInstaller(private val context: Context, private val repo: InstanceRepo
 
     private fun cacheDir(): File = File(context.filesDir, "api-cache")
 
-    suspend fun install(instance: ServerInstance): Boolean = withContext(Dispatchers.IO) {
+    suspend fun install(instance: ServerInstance): Boolean =
+        installWithOutcome(instance) == InstallOutcome.READY
+
+    suspend fun installWithOutcome(instance: ServerInstance): InstallOutcome =
+        installIntoDirectory(instance, repo.instanceDir(instance), persistReconcile = true).first
+
+    /**
+     * 在指定目录准备服务端核心；[persistReconcile] 为 false 时仅返回校正后的 [ServerInstance] 而不提前写入清单，
+     * 供向导在核心与配置全部就绪后再原子登记实例。
+     */
+    suspend fun installIntoDirectory(
+        instance: ServerInstance,
+        dir: File,
+        persistReconcile: Boolean = false,
+    ): Pair<InstallOutcome, ServerInstance> = withContext(Dispatchers.IO) {
         resetProgress()
         try {
-            val dir = repo.instanceDir(instance)
             when (instance.type) {
                 ServerType.VANILLA -> {
                     val versions = CoreApi.vanillaVersions()
@@ -59,8 +91,7 @@ class CoreInstaller(private val context: Context, private val repo: InstanceRepo
                     val jar = CoreApi.download(url, File(dir, "server.jar"), null) { d, t ->
                         _progress.value = Progress.Downloading("原版服务端", d, t)
                     }
-                    reconcile(instance, jar)
-                    true
+                    InstallOutcome.READY to reconcile(instance, jar, persist = persistReconcile)
                 }
 
                 ServerType.PAPER, ServerType.FOLIA -> {
@@ -72,8 +103,24 @@ class CoreInstaller(private val context: Context, private val repo: InstanceRepo
                     val jar = CoreApi.download(dl.url, File(dir, "server.jar"), dl.sha256) { d, t ->
                         _progress.value = Progress.Downloading("${instance.type.label} 核心", d, t)
                     }
-                    reconcile(instance, jar)
-                    true
+                    InstallOutcome.READY to reconcile(instance, jar, dl.build, persist = persistReconcile)
+                }
+
+                ServerType.PURPUR -> {
+                    val dl = CoreApi.purpurDownload(instance.mcVersion)
+                    _progress.value = Progress.Message(
+                        "下载 Purpur ${instance.mcVersion} build ${dl.build} …",
+                    )
+                    val jar = CoreApi.download(
+                        url = dl.url,
+                        target = File(dir, "server.jar"),
+                        expectedSha256 = dl.sha256,
+                        expectedMd5 = dl.md5,
+                    ) { d, t ->
+                        _progress.value = Progress.Downloading("Purpur 核心", d, t)
+                    }
+                    check(ManifestReader.readMainClass(jar) != null) { "下载的 Purpur JAR 无效或缺少 Main-Class" }
+                    InstallOutcome.READY to reconcile(instance, jar, dl.build, persist = persistReconcile)
                 }
 
                 ServerType.FABRIC -> {
@@ -97,27 +144,29 @@ class CoreInstaller(private val context: Context, private val repo: InstanceRepo
                     ) { d, t ->
                         _progress.value = Progress.Downloading("Fabric 启动器", d, t)
                     }
-                    reconcile(instance, launcher)
-                    true
+                    InstallOutcome.READY to reconcile(instance, launcher, loader, persist = persistReconcile)
                 }
 
                 ServerType.FORGE, ServerType.NEOFORGE -> {
-                    val url = if (instance.type == ServerType.FORGE) {
-                        CoreApi.forgeInstallerUrl(instance.mcVersion, instance.coreVersion!!)
-                    } else {
-                        CoreApi.neoForgeInstallerUrl(instance.coreVersion!!)
+                    val coreVer = requireNotNull(instance.coreVersion?.takeIf { it.isNotBlank() }) {
+                        "缺少 ${instance.type.label} 核心版本号"
                     }
-                    _progress.value = Progress.Message("下载 ${instance.type} 安装器 ${instance.coreVersion} …")
+                    val url = if (instance.type == ServerType.FORGE) {
+                        CoreApi.forgeInstallerUrl(instance.mcVersion, coreVer)
+                    } else {
+                        CoreApi.neoForgeInstallerUrl(coreVer)
+                    }
+                    _progress.value = Progress.Message("下载 ${instance.type.label} 安装器 $coreVer …")
                     CoreApi.download(url, File(dir, "installer.jar")) { d, t ->
                         _progress.value = Progress.Downloading("安装器", d, t)
                     }
-                    // 安装器通过 :server 进程里的 JVM 执行，见 ServerController.continueInstall
-                    false
+                    // 安装器通过 :server 进程里的 JVM 执行，见 ServerController.runInstallerInternal
+                    InstallOutcome.NEED_INSTALLER to instance
                 }
             }
         } catch (t: Throwable) {
             _progress.value = Progress.Error(t.message ?: t.toString())
-            false
+            InstallOutcome.FAILED to instance
         }
     }
 
@@ -126,26 +175,91 @@ class CoreInstaller(private val context: Context, private val repo: InstanceRepo
      * jar 内部（version.json / install.properties）一定有真实版本，用它兜住
      * "列表或文件名把版本给错"的情况——否则会一路错到用错 JRE。
      */
-    private suspend fun reconcile(instance: ServerInstance, jar: File): ServerInstance {
-        val detected = CoreJarInspector.detect(jar) ?: return instance
-        val javaMajor = detected.requiredJava?.let { McVersions.bundledJavaMajorFor(it) }
-            ?: McVersions.bundledJavaMajor(detected.mcVersion)
-        if (detected.mcVersion == instance.mcVersion && javaMajor == instance.javaMajor) return instance
-        val fixed = instance.copy(mcVersion = detected.mcVersion, javaMajor = javaMajor)
-        repo.update(fixed)
-        _progress.value = Progress.Message(
-            "核心实为 ${instance.type.label} ${detected.mcVersion}（Java $javaMajor），已校正实例信息",
-        )
+    private suspend fun reconcile(
+        instance: ServerInstance,
+        jar: File,
+        buildVersion: String? = null,
+        persist: Boolean = true,
+    ): ServerInstance {
+        val detected = CoreJarInspector.detect(jar)
+        val mcVersion = detected?.mcVersion ?: instance.mcVersion
+        val javaMajor = detected?.requiredJava?.let { McVersions.bundledJavaMajorFor(it) }
+            ?: detected?.let { McVersions.bundledJavaMajor(it.mcVersion) }
+            ?: instance.javaMajor
+        val coreVersion = buildVersion?.takeIf { it.isNotBlank() } ?: instance.coreVersion
+        if (mcVersion == instance.mcVersion && javaMajor == instance.javaMajor && coreVersion == instance.coreVersion) {
+            return instance
+        }
+        val fixed = instance.copy(mcVersion = mcVersion, javaMajor = javaMajor, coreVersion = coreVersion)
+        if (persist) repo.update(fixed)
+        if (mcVersion != instance.mcVersion || javaMajor != instance.javaMajor) {
+            _progress.value = Progress.Message(
+                "核心实为 ${instance.type.label} $mcVersion（Java $javaMajor），已校正实例信息",
+            )
+        }
         return fixed
     }
 
-    /** 从 SAF 导入的核心 jar 复制进实例目录；复制成功即 true */
-    suspend fun importJar(instance: ServerInstance, source: File): Boolean = withContext(Dispatchers.IO) {
+    /** 从 SAF 导入的核心 jar 复制进实例目录；校验 Main-Class 并校正元数据后才算成功 */
+    suspend fun importJar(instance: ServerInstance, source: File): Boolean =
+        importJarIntoDirectory(instance, repo.instanceDir(instance), source, persistReconcile = true) != null
+
+    suspend fun importJarIntoDirectory(
+        instance: ServerInstance,
+        dir: File,
+        source: File,
+        persistReconcile: Boolean = false,
+    ): ServerInstance? = withContext(Dispatchers.IO) {
         resetProgress()
         try {
-            val target = File(repo.instanceDir(instance), "server.jar")
-            source.inputStream().use { input -> target.outputStream().use { input.copyTo(it) } }
+            check(ManifestReader.readMainClass(source) != null) { "所选文件不是有效的可执行 JAR（缺少 Main-Class）" }
+            val target = File(dir, "server.jar")
+            val tmp = File(dir, "server.jar.part")
+            try {
+                source.inputStream().use { input -> tmp.outputStream().use { input.copyTo(it) } }
+                java.nio.file.Files.move(
+                    tmp.toPath(),
+                    target.toPath(),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                )
+            } catch (t: Throwable) {
+                tmp.delete()
+                throw t
+            }
+            val reconciled = reconcile(instance, target, persist = persistReconcile)
             _progress.value = Progress.Done(true)
+            reconciled
+        } catch (t: Throwable) {
+            _progress.value = Progress.Error(t.message ?: t.toString())
+            null
+        }
+    }
+
+    /** SAF 导入的安装器 jar（Forge/NeoForge）：校验安装器元数据后再复制，真正的安装由 :server 进程跑 */
+    suspend fun importInstaller(instance: ServerInstance, source: File): Boolean =
+        importInstallerIntoDirectory(repo.instanceDir(instance), source)
+
+    suspend fun importInstallerIntoDirectory(dir: File, source: File): Boolean = withContext(Dispatchers.IO) {
+        resetProgress()
+        try {
+            check(ManifestReader.readMainClass(source) != null) { "所选安装器缺少 Main-Class" }
+            val hasProfile = runCatching {
+                java.util.zip.ZipFile(source).use { it.getEntry("install_profile.json") != null }
+            }.getOrDefault(false)
+            check(hasProfile) { "所选 JAR 缺少 install_profile.json，不是有效的 Forge / NeoForge 安装器" }
+            val target = File(dir, "installer.jar")
+            val tmp = File(dir, "installer.jar.part")
+            try {
+                source.inputStream().use { input -> tmp.outputStream().use { input.copyTo(it) } }
+                java.nio.file.Files.move(
+                    tmp.toPath(),
+                    target.toPath(),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                )
+            } catch (t: Throwable) {
+                tmp.delete()
+                throw t
+            }
             true
         } catch (t: Throwable) {
             _progress.value = Progress.Error(t.message ?: t.toString())
@@ -153,16 +267,172 @@ class CoreInstaller(private val context: Context, private val repo: InstanceRepo
         }
     }
 
-    /** SAF 导入的安装器 jar（Forge/NeoForge）：复制成功即 true，真正的安装由 :server 进程跑 */
-    suspend fun importInstaller(instance: ServerInstance, source: File): Boolean = withContext(Dispatchers.IO) {
-        resetProgress()
-        try {
-            val target = File(repo.instanceDir(instance), "installer.jar")
-            source.inputStream().use { input -> target.outputStream().use { input.copyTo(it) } }
-            true
-        } catch (t: Throwable) {
-            _progress.value = Progress.Error(t.message ?: t.toString())
-            false
+    /** 在 Modrinth 上按关键词搜索兼容该核心与 MC 版本的插件/模组 */
+    suspend fun searchAddons(query: String, type: ServerType, mcVersion: String): AddonSearchState =
+        withContext(Dispatchers.IO) {
+            if (Addons.loader(type) == null) {
+                return@withContext AddonSearchState(query = query, error = "原版服务端不支持加载模组或插件")
+            }
+            if (mcVersion.isBlank()) {
+                return@withContext AddonSearchState(query = query, error = "请先确定 Minecraft 版本")
+            }
+            try {
+                val page = Addons.searchPage(query, type, mcVersion)
+                AddonSearchState(query = query, hits = page.hits)
+            } catch (e: Exception) {
+                AddonSearchState(query = query, error = e.message ?: e.toString())
+            }
+        }
+
+    /**
+     * 复用 [Addons.plan] 与 [AddonInstall.install] 批量安装向导中选中的扩展：
+     * 先跨批次合并依赖约束并拒绝冲突项，再一次性原子提交所有兼容版本，防止后装项覆盖前装项的固定依赖。
+     */
+    suspend fun installAddons(
+        instance: ServerInstance,
+        selected: List<Pair<String, String>>,
+        backupsDir: File,
+    ): List<AddonInstallOutcome> = withContext(Dispatchers.IO) {
+        if (selected.isEmpty()) return@withContext emptyList()
+        if (Addons.loader(instance.type) == null) {
+            return@withContext selected.map { (id, title) ->
+                AddonInstallOutcome(id, title, false, "原版服务端不支持扩展")
+            }
+        }
+        val dir = repo.instanceDir(instance)
+        val resolvedPlans = mutableListOf<BatchAddonPlan>()
+        val preFailures = mutableMapOf<String, AddonInstallOutcome>()
+        for ((projectId, title) in selected) {
+            try {
+                _progress.value = Progress.Message("解析依赖：$title …")
+                val versions = Addons.versions(projectId, instance.type, instance.mcVersion)
+                val chosen = versions.firstOrNull { it.releaseType == "release" } ?: versions.firstOrNull()
+                    ?: error("未找到兼容 MC ${instance.mcVersion} 的可安装 JAR")
+                val plan = Addons.plan(chosen, instance.type, instance.mcVersion)
+                resolvedPlans.add(BatchAddonPlan(projectId, title, chosen.number, plan))
+            } catch (e: Exception) {
+                preFailures[projectId] = AddonInstallOutcome(projectId, title, false, e.message ?: "解析失败")
+            }
+        }
+
+        val merged = mergeBatchAddonPlans(resolvedPlans)
+        val outcomeById = preFailures.toMutableMap()
+        merged.conflicts.forEach { outcomeById[it.projectId] = it }
+
+        if (merged.versionsToInstall.isNotEmpty()) {
+            try {
+                AddonInstall.install(
+                    root = dir,
+                    type = instance.type,
+                    versions = merged.versionsToInstall,
+                    previous = null,
+                    history = backupsDir,
+                ) { detail ->
+                    _progress.value = Progress.Message("下载安装扩展：$detail")
+                }
+                merged.accepted.forEach { item ->
+                    val depNote = if (item.plan.size > 1) "（含 ${item.plan.size - 1} 个必需依赖）" else ""
+                    outcomeById[item.projectId] = AddonInstallOutcome(
+                        item.projectId,
+                        item.title,
+                        true,
+                        "已安装 ${item.versionNumber}$depNote",
+                    )
+                }
+            } catch (e: Exception) {
+                val reason = e.message ?: "批量安装失败"
+                merged.accepted.forEach { item ->
+                    outcomeById[item.projectId] = AddonInstallOutcome(item.projectId, item.title, false, reason)
+                }
+            }
+        }
+
+        selected.map { (id, title) ->
+            outcomeById[id] ?: AddonInstallOutcome(id, title, false, "未执行安装")
+        }
+    }
+
+    internal data class BatchAddonPlan(
+        val projectId: String,
+        val title: String,
+        val versionNumber: String,
+        val plan: List<Addons.Version>,
+    )
+
+    internal data class MergedBatchPlan(
+        val accepted: List<BatchAddonPlan>,
+        val conflicts: List<AddonInstallOutcome>,
+        val versionsToInstall: List<Addons.Version>,
+    )
+
+    companion object {
+        /** 跨批次共享项目版本与互斥约束：先检查单计划内部互斥，再检查跨批次版本冲突与互斥，绝不覆盖先装项的固定依赖。 */
+        internal fun mergeBatchAddonPlans(plans: List<BatchAddonPlan>): MergedBatchPlan {
+            val pinnedByProject = linkedMapOf<String, Addons.Version>()
+            val accepted = mutableListOf<BatchAddonPlan>()
+            val conflicts = mutableListOf<AddonInstallOutcome>()
+            for (item in plans) {
+                var internalIncompatible: Pair<Addons.Version, Addons.Version>? = null
+                outer@ for (i in item.plan.indices) {
+                    for (j in i + 1 until item.plan.size) {
+                        if (Addons.areIncompatible(item.plan[i], item.plan[j])) {
+                            internalIncompatible = item.plan[i] to item.plan[j]
+                            break@outer
+                        }
+                    }
+                }
+                if (internalIncompatible != null) {
+                    val (a, b) = internalIncompatible
+                    conflicts.add(
+                        AddonInstallOutcome(
+                            item.projectId,
+                            item.title,
+                            false,
+                            "其依赖「${a.name}」与「${b.name}」互斥（不兼容）",
+                        ),
+                    )
+                    continue
+                }
+                val versionConflict = item.plan.firstOrNull { dep ->
+                    val existing = pinnedByProject[dep.project]
+                    existing != null && existing.id != dep.id
+                }
+                if (versionConflict != null) {
+                    val existing = pinnedByProject[versionConflict.project]!!
+                    conflicts.add(
+                        AddonInstallOutcome(
+                            item.projectId,
+                            item.title,
+                            false,
+                            "依赖版本冲突：需要 ${versionConflict.name}（${versionConflict.number}），但本批次已选 ${existing.number}",
+                        ),
+                    )
+                    continue
+                }
+                val incompatiblePair = item.plan.firstNotNullOfOrNull { dep ->
+                    pinnedByProject.values.firstOrNull { existing -> Addons.areIncompatible(dep, existing) }
+                        ?.let { existing -> dep to existing }
+                }
+                if (incompatiblePair != null) {
+                    val (_, existing) = incompatiblePair
+                    conflicts.add(
+                        AddonInstallOutcome(
+                            item.projectId,
+                            item.title,
+                            false,
+                            "与本批次已选组件「${existing.name}」互斥（不兼容）",
+                        ),
+                    )
+                    continue
+                }
+                item.plan.forEach { dep -> pinnedByProject.putIfAbsent(dep.project, dep) }
+                accepted.add(item)
+            }
+            return MergedBatchPlan(
+                accepted = accepted,
+                conflicts = conflicts,
+                versionsToInstall = pinnedByProject.values.toList(),
+            )
         }
     }
 }

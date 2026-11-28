@@ -91,4 +91,42 @@ class ServerPackTest {
         jar(root, "server.jar", "net.minecraft.bundler.Main")
         ServerPack.verify(instance(root, ServerType.FABRIC, "fabric-server-launch.jar"), root)
     }
+    @Test fun purpurPackWithPaperVersionsListIsDetectedAsPurpur() {
+        val root = temp.newFolder()
+        val manifest = Manifest().apply {
+            mainAttributes[Attributes.Name.MANIFEST_VERSION] = "1.0"
+            mainAttributes[Attributes.Name.MAIN_CLASS] = "io.papermc.paperclip.Main"
+        }
+        JarOutputStream(File(root, "purpur-1.21.4-2416.jar").outputStream(), manifest).use { jos ->
+            jos.putNextEntry(ZipEntry("version.json"))
+            jos.write("""{"id":"1.21.4","java_version":21}""".toByteArray())
+            jos.closeEntry()
+            jos.putNextEntry(ZipEntry("META-INF/versions.list"))
+            jos.write("deadbeef\t1.21.4\t1.21.4/paper-1.21.4.jar\n".toByteArray())
+            jos.closeEntry()
+            jos.putNextEntry(ZipEntry("META-INF/patches.list"))
+            jos.write("abc\torg.purpurmc.purpur:purpur-server\n".toByteArray())
+            jos.closeEntry()
+        }
+        val detection = ServerPack.inspect(root)
+        assertEquals(ServerType.PURPUR, detection.type)
+        assertEquals("1.21.4", detection.mcVersion)
+        assertEquals(21, detection.javaMajor)
+    }
+    @Test fun renamedPaperJarIsStillDetectedAsPaper() {
+        val root = temp.newFolder()
+        val manifest = Manifest().apply {
+            mainAttributes[Attributes.Name.MANIFEST_VERSION] = "1.0"
+            mainAttributes[Attributes.Name.MAIN_CLASS] = "io.papermc.paperclip.Main"
+        }
+        JarOutputStream(File(root, "purpur-fake-1.21.4.jar").outputStream(), manifest).use { jos ->
+            jos.putNextEntry(ZipEntry("version.json"))
+            jos.write("""{"id":"1.21.4","java_version":21}""".toByteArray())
+            jos.closeEntry()
+            jos.putNextEntry(ZipEntry("META-INF/versions.list"))
+            jos.write("deadbeef\t1.21.4\t1.21.4/paper-1.21.4.jar\n".toByteArray())
+            jos.closeEntry()
+        }
+        assertEquals(ServerType.PAPER, ServerPack.inspect(root).type)
+    }
 }

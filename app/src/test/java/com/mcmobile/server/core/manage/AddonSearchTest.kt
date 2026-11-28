@@ -21,4 +21,19 @@ class AddonSearchTest {
     @Test fun vanillaCannotSearchInstallableMods() {
         assertThrows(IllegalStateException::class.java) { Addons.searchParameters("", ServerType.VANILLA, "1.21.1", 0, Addons.Sort.RELEVANCE) }
     }
+    @Test fun purpurUsesPurpurAndPaperLoadersAndPluginsDirectory() {
+        assertEquals(listOf("purpur", "paper"), Addons.loaders(ServerType.PURPUR))
+        assertEquals("plugins", Addons.directory(ServerType.PURPUR))
+        assertEquals("plugin", Addons.projectType(ServerType.PURPUR))
+        assertEquals("plugin", Addons.projectType(ServerType.PAPER))
+        assertEquals("plugin", Addons.projectType(ServerType.FOLIA))
+        assertEquals("mod", Addons.projectType(ServerType.FABRIC))
+        val args = Addons.searchParameters("EssentialsX", ServerType.PURPUR, "1.21.4", 0, Addons.Sort.RELEVANCE)
+        val facetGroups = Json.parseToJsonElement(args.getValue("facets")).jsonArray.map { group ->
+            group.jsonArray.map { it.jsonPrimitive.content }.toSet()
+        }.toSet()
+        assertTrue(setOf("project_type:plugin") in facetGroups)
+        assertTrue(setOf("categories:purpur", "categories:paper") in facetGroups)
+        assertTrue(setOf("versions:1.21.4") in facetGroups)
+    }
 }

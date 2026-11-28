@@ -36,6 +36,7 @@ fun FrpScreen(nav: NavController) {
     var loaded by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
+    var showPasteDialog by remember { mutableStateOf(false) }
     val supported = remember { java.io.File(context.applicationInfo.nativeLibraryDir, "libfrpc.so").canExecute() }
     LaunchedEffect(Unit) {
         try { config = withContext(Dispatchers.IO) { FrpStore.load(context) } }
@@ -65,6 +66,13 @@ fun FrpScreen(nav: NavController) {
                 style = MaterialTheme.typography.bodySmall)
             if (!supported) Text("内置 FRP 仅支持 ARM64 设备，当前设备不可启动。", color = MaterialTheme.colorScheme.error)
             val editable = loaded && !busy && !state.running
+            OutlinedButton(
+                onClick = { showPasteDialog = true },
+                modifier = Modifier.fillMaxWidth(),
+                enabled = editable,
+            ) {
+                Text("粘贴配置文件自动填入（INI / TOML / JSON）")
+            }
             FrpField("节点地址（域名或 IP）", config.server, editable) { config = config.copy(server = it.trim()) }
             FrpField("节点端口", config.serverPort, editable, number = true) { config = config.copy(serverPort = it) }
             FrpField("Token（节点无认证时留空）", config.token, editable, secret = true) { config = config.copy(token = it) }
@@ -73,6 +81,17 @@ fun FrpScreen(nav: NavController) {
             FrpField("本地 MC 端口", config.localPort, editable, number = true) { config = config.copy(localPort = it) }
             FrpField("远程端口（节点允许的端口）", config.remotePort, editable, number = true) { config = config.copy(remotePort = it) }
             FrpField("玩家连接域名 / IP（可选，默认节点地址）", config.publicHost, editable) { config = config.copy(publicHost = it.trim()) }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("启用 TLS 加密传输", style = MaterialTheme.typography.bodyLarge)
+                    Text("默认开启；部分面板（如 ChmlFrp）默认配置关闭 TLS 时可在此关闭", style = MaterialTheme.typography.bodySmall)
+                }
+                Switch(checked = config.tlsEnable, onCheckedChange = { config = config.copy(tlsEnable = it) }, enabled = editable)
+            }
             Text("状态：${state.message}", style = MaterialTheme.typography.titleMedium)
             message?.let { Text(it) }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -104,6 +123,109 @@ fun FrpScreen(nav: NavController) {
                 style = MaterialTheme.typography.bodySmall)
         }
     }
+    if (showPasteDialog) {
+        val canImport = loaded && !busy && !state.running
+        PasteFrpConfigDialog(
+            canImport = canImport,
+            onImport = { parsed ->
+                if (!canImport) return@PasteFrpConfigDialog
+                config = parsed
+                showPasteDialog = false
+                message = "已解析并替换表单内容（未保存），请核对后点击「保存」或「启动穿透」"
+            },
+            onDismiss = { showPasteDialog = false },
+        )
+    }
+}
+
+@Composable
+private fun PasteFrpConfigDialog(
+    canImport: Boolean,
+    onImport: (FrpConfig) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var input by remember { mutableStateOf("") }
+    val parsedResult = remember(input) {
+        if (input.isBlank()) null else runCatching { FrpConfig.parse(input) }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("粘贴 FRP 配置文件") },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    "粘贴服务商面板（如 ChmlFrp）导出的完整配置，系统会解析受支持的单条 TCP 隧道字段并替换当前表单。",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                if (!canImport) {
+                    Text(
+                        "FRP 当前正在运行或处理中，请先停止后再导入。",
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                OutlinedTextField(
+                    value = input,
+                    onValueChange = { input = it },
+                    label = { Text("配置文件内容（INI / TOML / JSON）") },
+                    modifier = Modifier.fillMaxWidth().height(200.dp),
+                    minLines = 6,
+                    maxLines = 18,
+                )
+                parsedResult?.fold(
+                    onSuccess = { p ->
+                        Card(Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text("解析预览（确认后将替换当前表单）：", style = MaterialTheme.typography.labelMedium)
+                                Text("节点：${p.server}:${p.serverPort}", style = MaterialTheme.typography.bodySmall)
+                                Text(
+                                    "Token：${if (p.token.isNotEmpty()) "已识别（已隐藏）" else "未设置"}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                                Text(
+                                    "用户前缀：${p.user.ifBlank { "未设置" }}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                                Text("隧道名：${p.proxyName}", style = MaterialTheme.typography.bodySmall)
+                                Text("端口映射：127.0.0.1:${p.localPort} → ${p.address}", style = MaterialTheme.typography.bodySmall)
+                                Text("TLS 加密：${if (p.tlsEnable) "开启" else "关闭"}", style = MaterialTheme.typography.bodySmall)
+                                if (p.proxyEncryption || p.proxyCompression) {
+                                    Text(
+                                        "代理传输：${listOfNotNull(if (p.proxyEncryption) "加密" else null, if (p.proxyCompression) "压缩" else null).joinToString(" + ")}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                }
+                                Text(
+                                    "公网域名：${p.publicHost.ifBlank { "留空（默认节点地址）" }}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
+                        }
+                    },
+                    onFailure = { err ->
+                        Text(
+                            err.message ?: "配置解析失败",
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    },
+                )
+            }
+        },
+        confirmButton = {
+            val valid = parsedResult?.getOrNull()
+            Button(
+                onClick = { valid?.let(onImport) },
+                enabled = canImport && valid != null,
+            ) { Text("填入表单") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        },
+    )
 }
 
 @Composable

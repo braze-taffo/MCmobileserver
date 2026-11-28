@@ -25,14 +25,23 @@ object Addons {
     data class Download(val name: String, val url: String, val sha512: String?, val sha1: String?)
     data class Version(val id: String, val project: String, val name: String, val number: String,
         val loaders: List<String>, val games: List<String>, val files: List<Download>, val dependencies: List<Pair<String?, String?>>,
-        val releaseType: String = "release", val published: String = "")
+        val releaseType: String = "release", val published: String = "",
+        val incompatibilities: List<Pair<String?, String?>> = emptyList())
     private val json = Json { ignoreUnknownKeys = true }
     private val client = OkHttpClient.Builder().connectTimeout(30, TimeUnit.SECONDS).readTimeout(60, TimeUnit.SECONDS).build()
-    fun loader(type: ServerType): String? = when (type) {
-        ServerType.FABRIC -> "fabric"; ServerType.FORGE -> "forge"; ServerType.NEOFORGE -> "neoforge"
-        ServerType.PAPER -> "paper"; ServerType.FOLIA -> "folia"; else -> null
+    fun loaders(type: ServerType): List<String> = when (type) {
+        ServerType.FABRIC -> listOf("fabric")
+        ServerType.FORGE -> listOf("forge")
+        ServerType.NEOFORGE -> listOf("neoforge")
+        ServerType.PAPER -> listOf("paper")
+        ServerType.FOLIA -> listOf("folia")
+        // Purpur 兼容 Paper 插件，同时保留 Purpur 专属插件版本匹配
+        ServerType.PURPUR -> listOf("purpur", "paper")
+        ServerType.VANILLA -> emptyList()
     }
-    fun directory(type: ServerType): String = if (type in setOf(ServerType.PAPER, ServerType.FOLIA)) "plugins" else "mods"
+    fun loader(type: ServerType): String? = loaders(type).firstOrNull()
+    fun projectType(type: ServerType): String = if (type in setOf(ServerType.PAPER, ServerType.FOLIA, ServerType.PURPUR)) "plugin" else "mod"
+    fun directory(type: ServerType): String = if (type in setOf(ServerType.PAPER, ServerType.FOLIA, ServerType.PURPUR)) "plugins" else "mods"
     fun local(root: File, type: ServerType): List<Local> {
         val dir = ManagedFiles(root).child(root, directory(type))
         return dir.listFiles().orEmpty().filter { it.isFile && (it.name.endsWith(".jar", true) || it.name.endsWith(".jar.disabled", true)) }.map { file ->
@@ -96,11 +105,12 @@ object Addons {
         return searchPage(query, type, mc, offset).hits
     }
     internal fun searchParameters(query: String, type: ServerType, mc: String, offset: Int, sort: Sort): Map<String, String> {
-        val loader = loader(type) ?: error("原版服务端不支持加载模组或插件")
+        val supported = loaders(type)
+        check(supported.isNotEmpty()) { "原版服务端不支持加载模组或插件" }
         require(offset >= 0)
         val facets = buildJsonArray {
-            add(buildJsonArray { add("project_type:mod") })
-            add(buildJsonArray { add("categories:$loader") })
+            add(buildJsonArray { add("project_type:${projectType(type)}") })
+            add(buildJsonArray { supported.forEach { add("categories:$it") } })
             add(buildJsonArray { add("versions:$mc") })
             add(buildJsonArray { add("server_side!=unsupported") })
         }
@@ -117,20 +127,24 @@ object Addons {
     }
     private fun parse(element: JsonElement): Version {
         val obj = element.jsonObject
+        val deps = obj["dependencies"]!!.jsonArray.map { it.jsonObject }
         return Version(obj["id"]!!.jsonPrimitive.content, obj["project_id"]!!.jsonPrimitive.content,
             obj["name"]!!.jsonPrimitive.content, obj["version_number"]!!.jsonPrimitive.content,
             obj["loaders"]!!.jsonArray.map { it.jsonPrimitive.content }, obj["game_versions"]!!.jsonArray.map { it.jsonPrimitive.content },
             obj["files"]!!.jsonArray.map { it.jsonObject }.sortedByDescending { it["primary"]?.jsonPrimitive?.booleanOrNull == true }.map { file ->
                 Download(file["filename"]!!.jsonPrimitive.content, file["url"]!!.jsonPrimitive.content,
                     file["hashes"]?.jsonObject?.get("sha512")?.jsonPrimitive?.content, file["hashes"]?.jsonObject?.get("sha1")?.jsonPrimitive?.content)
-            }, obj["dependencies"]!!.jsonArray.map { it.jsonObject }.filter { it["dependency_type"]?.jsonPrimitive?.content == "required" }
+            }, deps.filter { it["dependency_type"]?.jsonPrimitive?.content == "required" }
                 .map { it["version_id"]?.jsonPrimitive?.contentOrNull to it["project_id"]?.jsonPrimitive?.contentOrNull },
-            obj["version_type"]?.jsonPrimitive?.content ?: "release", obj["date_published"]?.jsonPrimitive?.content ?: "")
+            obj["version_type"]?.jsonPrimitive?.content ?: "release", obj["date_published"]?.jsonPrimitive?.content ?: "",
+            deps.filter { it["dependency_type"]?.jsonPrimitive?.content == "incompatible" }
+                .map { it["version_id"]?.jsonPrimitive?.contentOrNull to it["project_id"]?.jsonPrimitive?.contentOrNull })
     }
     fun versions(project: String, type: ServerType, mc: String): List<Version> {
-        val loader = loader(type) ?: error("核心不支持扩展")
-        return get("project/$project/version", mapOf("loaders" to JsonArray(listOf(JsonPrimitive(loader))).toString(), "game_versions" to JsonArray(listOf(JsonPrimitive(mc))).toString()))!!.jsonArray.map(::parse)
-            .filter { mc in it.games && loader in it.loaders && it.files.any { file -> file.name.endsWith(".jar", true) } }
+        val supported = loaders(type)
+        check(supported.isNotEmpty()) { "核心不支持扩展" }
+        return get("project/$project/version", mapOf("loaders" to JsonArray(supported.map { JsonPrimitive(it) }).toString(), "game_versions" to JsonArray(listOf(JsonPrimitive(mc))).toString()))!!.jsonArray.map(::parse)
+            .filter { mc in it.games && it.loaders.any { l -> l in supported } && it.files.any { file -> file.name.endsWith(".jar", true) } }
             .sortedByDescending { it.published }
     }
     fun hash(file: File, algorithm: String = "SHA-512"): String {
@@ -141,7 +155,9 @@ object Addons {
     fun identified(file: File): Version? = get("version_file/${hash(file)}", mapOf("algorithm" to "sha512"), true)?.let(::parse)
     fun update(file: File, type: ServerType, mc: String): Version? {
         val current = identified(file) ?: return null
-        val body = buildJsonObject { put("loaders", buildJsonArray { add(loader(type) ?: error("不支持")) }); put("game_versions", buildJsonArray { add(mc) }) }
+        val supported = loaders(type)
+        check(supported.isNotEmpty()) { "不支持" }
+        val body = buildJsonObject { put("loaders", buildJsonArray { supported.forEach { add(it) } }); put("game_versions", buildJsonArray { add(mc) }) }
         val req = Request.Builder().url("https://api.modrinth.com/v2/version_file/${hash(file)}/update?algorithm=sha512")
             .header("User-Agent", "braze-taffo/MCmobileserver (Android)").post(body.toString().toRequestBody("application/json".toMediaType())).build()
         client.newCall(req).execute().use { response ->
@@ -151,13 +167,14 @@ object Addons {
         }
     }
     fun plan(version: Version, type: ServerType, mc: String): List<Version> {
+        val supported = loaders(type)
         val result = linkedMapOf<String, Version>()
         val visiting = hashSetOf<String>()
         fun visit(v: Version) {
             if (result.containsKey(v.project)) { require(result[v.project]?.id == v.id) { "依赖版本冲突，请手动选择兼容版本" }; return }
             require(visiting.add(v.id)) { "发现循环依赖，请手动处理" }
             require(result.size + visiting.size <= 40) { "依赖过多，请手动处理" }
-            require(mc in v.games && loader(type) in v.loaders) { "依赖 ${v.name} 与当前 MC 版本或加载器不匹配" }
+            require(mc in v.games && v.loaders.any { it in supported }) { "依赖 ${v.name} 与当前 MC 版本或加载器不匹配" }
             val project = get("project/${v.project}")!!.jsonObject
             require(project["server_side"]?.jsonPrimitive?.content != "unsupported") { "${v.name} 是仅客户端扩展" }
             v.dependencies.forEach { (id, projectId) ->
@@ -170,7 +187,27 @@ object Addons {
             visiting.remove(v.id); result[v.project] = v
         }
         visit(version)
-        return result.values.toList()
+        val ordered = result.values.toList()
+        for (i in ordered.indices) {
+            for (j in i + 1 until ordered.size) {
+                val a = ordered[i]
+                val b = ordered[j]
+                require(!areIncompatible(a, b)) { "依赖 ${a.name} 与 ${b.name} 声明互斥（不兼容），请手动处理" }
+            }
+        }
+        return ordered
+    }
+
+    internal fun areIncompatible(a: Version, b: Version): Boolean {
+        fun matches(spec: Pair<String?, String?>, target: Version): Boolean {
+            val (verId, projId) = spec
+            return when {
+                verId != null -> verId == target.id
+                projId != null -> projId == target.project
+                else -> false
+            }
+        }
+        return a.incompatibilities.any { matches(it, b) } || b.incompatibilities.any { matches(it, a) }
     }
     fun download(version: Version, directory: File, progress: (Long, Long) -> Unit): File {
         val file = version.files.firstOrNull { it.name.endsWith(".jar", true) } ?: error("没有可安装的 JAR 文件")

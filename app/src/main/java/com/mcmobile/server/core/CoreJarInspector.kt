@@ -21,7 +21,7 @@ import java.util.zip.ZipFile
  */
 object CoreJarInspector {
 
-    enum class Kind { VANILLA, PAPER, FOLIA, FABRIC, FORGE, NEOFORGE }
+    enum class Kind { VANILLA, PAPER, FOLIA, PURPUR, FABRIC, FORGE, NEOFORGE }
 
     data class Detected(
         /** 纯 MC 版本，如 "26.2"、"1.21.1" */
@@ -109,8 +109,13 @@ object CoreJarInspector {
             ?.lineSequence()?.lastOrNull { it.isNotBlank() } ?: return null
         val name = line.split('\t').lastOrNull()?.trim()?.substringAfterLast('/') ?: return null
         return when {
-            name.startsWith("paper-", ignoreCase = true) -> Kind.PAPER
+            name.startsWith("purpur-", ignoreCase = true) -> Kind.PURPUR
             name.startsWith("folia-", ignoreCase = true) -> Kind.FOLIA
+            name.startsWith("paper-", ignoreCase = true) -> {
+                val isPurpur = listOf("META-INF/patches.list", "META-INF/libraries.list", "META-INF/MANIFEST.MF")
+                    .any { readEntry(zip, it)?.contains("purpur", ignoreCase = true) == true }
+                if (isPurpur) Kind.PURPUR else Kind.PAPER
+            }
             name.startsWith("server-", ignoreCase = true) -> Kind.VANILLA
             else -> null
         }

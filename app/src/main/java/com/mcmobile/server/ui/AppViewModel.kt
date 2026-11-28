@@ -8,9 +8,14 @@ import com.mcmobile.server.core.Eula
 import com.mcmobile.server.core.ServerController
 import com.mcmobile.server.core.console.ConsoleSession
 import com.mcmobile.server.core.console.StartConflict
+import com.mcmobile.server.core.props.ServerProperties
+import com.mcmobile.server.core.manage.Addons
 import com.mcmobile.server.data.InstanceRepository
 import com.mcmobile.server.data.ServerInstance
+import com.mcmobile.server.data.ServerType
+import com.mcmobile.server.data.StorageKind
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -143,15 +148,146 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    data class CreateWizardRequest(
+        val name: String,
+        val type: ServerType,
+        val mcVersion: String,
+        val coreVersion: String?,
+        val heapMb: Int,
+        val requiredJava: Int? = null,
+        val storage: StorageKind = StorageKind.INTERNAL,
+        val externalRoot: String? = null,
+        val importFile: File? = null,
+        val onlineMode: Boolean = true,
+        val whiteList: Boolean = false,
+        val addons: List<Pair<String, String>> = emptyList(),
+    )
+
+    data class CreateWizardResult(
+        val instance: ServerInstance,
+        val needsInstaller: Boolean,
+        val addonOutcomes: List<CoreInstaller.AddonInstallOutcome>,
+        val onlineMode: Boolean = true,
+        val whiteList: Boolean = false,
+    )
+
+    sealed interface WizardCreateState {
+        data object Idle : WizardCreateState
+        data class Running(val request: CreateWizardRequest) : WizardCreateState
+        data class Done(val result: CreateWizardResult) : WizardCreateState
+        data class Error(val message: String) : WizardCreateState
+    }
+
+    private val _wizardCreateState = MutableStateFlow<WizardCreateState>(WizardCreateState.Idle)
+    val wizardCreateState: StateFlow<WizardCreateState> = _wizardCreateState.asStateFlow()
+
+    fun clearWizardCreateState() {
+        if (_wizardCreateState.value !is WizardCreateState.Running) {
+            _wizardCreateState.value = WizardCreateState.Idle
+        }
+    }
+
+    /**
+     * 在 [viewModelScope] 内持有向导创建状态：
+     * 1. Activity 重建时新页面仍能观察到进行中/已完成/报错状态，防止重复提交；
+     * 2. 先在未登记的暂存目录下载/导入核心并写入 server.properties，全部就绪后再原子写入 instances.json，
+     *    首页绝不会看到半成品实例，进程被杀也不会留下损坏的清单项。
+     */
+    fun launchWizardCreate(request: CreateWizardRequest) {
+        if (_wizardCreateState.value is WizardCreateState.Running) return
+        val trimmedName = request.name.trim().ifBlank { "${request.type.label} ${request.mcVersion}" }
+        _wizardCreateState.value = WizardCreateState.Running(request.copy(name = trimmedName))
+        viewModelScope.launch(Dispatchers.IO) {
+            val importSource = request.importFile
+            var stagingDir: File? = null
+            var committed = false
+            try {
+                require(request.storage != StorageKind.EXTERNAL || !request.externalRoot.isNullOrBlank()) {
+                    "请先选择外部存储文件夹"
+                }
+                if (importSource != null) {
+                    require(importSource.isFile) { "所选本地 JAR 文件已失效，请重新选择" }
+                }
+                val javaMajor = request.requiredJava?.let { com.mcmobile.server.core.McVersions.bundledJavaMajorFor(it) }
+                    ?: com.mcmobile.server.core.McVersions.bundledJavaMajor(request.mcVersion)
+                val (staged, dir) = repo.allocateStaging(
+                    name = trimmedName,
+                    type = request.type,
+                    mcVersion = request.mcVersion,
+                    coreVersion = request.coreVersion,
+                    maxHeapMb = request.heapMb,
+                    javaMajor = javaMajor,
+                    storage = request.storage,
+                    externalRoot = request.externalRoot,
+                )
+                stagingDir = dir
+                val finalInstance = if (importSource != null) {
+                    if (staged.needsInstaller) {
+                        val ok = installer.importInstallerIntoDirectory(dir, importSource)
+                        if (!ok) {
+                            val why = (installer.progress.value as? CoreInstaller.Progress.Error)?.message
+                            error("导入失败：${why ?: "复制文件出错"}")
+                        }
+                        staged
+                    } else {
+                        installer.importJarIntoDirectory(staged, dir, importSource, persistReconcile = false)
+                            ?: run {
+                                val why = (installer.progress.value as? CoreInstaller.Progress.Error)?.message
+                                error("导入失败：${why ?: "复制文件出错"}")
+                            }
+                    }
+                } else {
+                    val (outcome, reconciled) = installer.installIntoDirectory(staged, dir, persistReconcile = false)
+                    if (outcome == CoreInstaller.InstallOutcome.FAILED) {
+                        val why = (installer.progress.value as? CoreInstaller.Progress.Error)?.message
+                        error("核心下载失败：${why ?: "未知错误"}")
+                    }
+                    reconciled
+                }
+                writeInitialServerProperties(
+                    dir = dir,
+                    onlineMode = request.onlineMode,
+                    whiteList = request.whiteList,
+                )
+                val persisted = repo.commitNewInstance(finalInstance)
+                committed = true
+
+                val addonOutcomes = if (request.addons.isNotEmpty() && Addons.loader(persisted.type) != null) {
+                    installer.installAddons(persisted, request.addons, backupsDir(persisted))
+                } else {
+                    emptyList()
+                }
+                _wizardCreateState.value = WizardCreateState.Done(
+                    CreateWizardResult(
+                        instance = persisted,
+                        needsInstaller = persisted.needsInstaller,
+                        addonOutcomes = addonOutcomes,
+                        onlineMode = request.onlineMode,
+                        whiteList = request.whiteList,
+                    ),
+                )
+            } catch (t: Throwable) {
+                if (!committed) {
+                    withContext(NonCancellable) {
+                        stagingDir?.let { runCatching { repo.discardStaging(it) } }
+                    }
+                }
+                _wizardCreateState.value = WizardCreateState.Error(t.message ?: "创建失败")
+            } finally {
+                importSource?.delete()
+            }
+        }
+    }
+
     suspend fun createInstance(
         name: String,
-        type: com.mcmobile.server.data.ServerType,
+        type: ServerType,
         mcVersion: String,
         coreVersion: String?,
         heapMb: Int,
         /** 核心 jar 内声明的 Java 要求（若有）：比版本号启发式更权威 */
         requiredJava: Int? = null,
-        storage: com.mcmobile.server.data.StorageKind = com.mcmobile.server.data.StorageKind.INTERNAL,
+        storage: StorageKind = StorageKind.INTERNAL,
         /** EXTERNAL 时为用户所选目录的绝对路径 */
         externalRoot: String? = null,
     ): ServerInstance = repo.create(
@@ -165,6 +301,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         storage = storage,
         externalRoot = externalRoot,
     )
+
+    private fun writeInitialServerProperties(dir: File, onlineMode: Boolean, whiteList: Boolean) {
+        val file = File(dir, "server.properties")
+        val props = ServerProperties.load(file) ?: ServerProperties.default()
+        props["online-mode"] = if (onlineMode) "true" else "false"
+        props["white-list"] = if (whiteList) "true" else "false"
+        file.writeText(props.toText())
+    }
 
     fun start(instance: ServerInstance) {
         // 乐观置位：controller.start 内的探测可达数秒，期间用户删除实例时

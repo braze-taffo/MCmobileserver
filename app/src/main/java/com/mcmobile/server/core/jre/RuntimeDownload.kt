@@ -1,11 +1,13 @@
 package com.mcmobile.server.core.jre
 
 import com.mcmobile.server.core.files.ManagedFiles
+import com.mcmobile.server.core.net.MirrorDownloads
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 import org.tukaani.xz.XZInputStream
 import java.io.File
+import java.io.IOException
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
@@ -36,7 +38,8 @@ object RuntimeDownload {
         if (!archive.isFile || digest(archive) != artifact.sha256) {
             val part = File(cache, "${archive.name}.${java.util.UUID.randomUUID()}.part")
             try {
-                client.newCall(Request.Builder().url(artifact.url).header("User-Agent", "MC-Mobile-Server/Android").build()).execute().use { response ->
+                val request = Request.Builder().url(artifact.url).header("User-Agent", MirrorDownloads.USER_AGENT).build()
+                MirrorDownloads.read(client, request) { response ->
                     check(response.isSuccessful) { "Java 下载失败：HTTP ${response.code}" }
                     val body = response.body ?: error("下载响应为空")
                     val total = body.contentLength()
@@ -50,8 +53,8 @@ object RuntimeDownload {
                             progress(if (total > 0) (bytes.toFloat() / total * .65f).coerceAtMost(.65f) else 0f, "下载 Java $major：${bytes / 1048576} MB")
                         }
                     } }
+                    if (digest(part) != artifact.sha256) throw IOException("Java 下载校验失败，请重试")
                 }
-                check(digest(part) == artifact.sha256) { "Java 下载校验失败，请重试" }
                 ManagedFiles.replace(part, archive)
             } finally { part.delete() }
         }

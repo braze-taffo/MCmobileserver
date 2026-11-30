@@ -1,0 +1,12 @@
+# Include in the China edge's http context, e.g. /etc/nginx/conf.d/.
+proxy_cache_path /var/cache/nginx/mcmobile levels=1:2 keys_zone=mcmobile:32m
+                 max_size=8g min_free=10g inactive=14d use_temp_path=off;
+limit_conn_zone $binary_remote_addr zone=mcmobile_client:10m;
+limit_conn_zone $server_name zone=mcmobile_total:1m;
+limit_req_zone $binary_remote_addr zone=mcmobile_requests:10m rate=12r/s;
+log_format mcmobile_download '$time_iso8601 $status $body_bytes_sent $upstream_cache_status $request_time';
+
+upstream mcmobile_origin {
+    server 43.133.195.203:443;
+    keepalive 16;
+}

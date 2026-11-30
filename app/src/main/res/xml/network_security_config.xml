@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="false">114.66.37.16</domain>
+        <trust-anchors>
+            <certificates src="@raw/download_mirror_ca" />
+        </trust-anchors>
+    </domain-config>
+</network-security-config>

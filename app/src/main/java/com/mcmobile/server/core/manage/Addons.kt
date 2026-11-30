@@ -1,6 +1,7 @@
 package com.mcmobile.server.core.manage
 
 import com.mcmobile.server.core.files.ManagedFiles
+import com.mcmobile.server.core.net.MirrorDownloads
 import com.mcmobile.server.data.ServerType
 import kotlinx.serialization.json.*
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -9,6 +10,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.File
+import java.io.IOException
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 import java.util.jar.JarFile
@@ -95,10 +97,11 @@ object Addons {
     private fun get(path: String, query: Map<String, String> = emptyMap(), allowMissing: Boolean = false): JsonElement? {
         val url = "https://api.modrinth.com/v2/$path".toHttpUrl().newBuilder()
         query.forEach { (key, value) -> url.addQueryParameter(key, value) }
-        client.newCall(Request.Builder().url(url.build()).header("User-Agent", "braze-taffo/MCmobileserver (Android)").build()).execute().use { response ->
-            if (allowMissing && response.code == 404) return null
+        val request = Request.Builder().url(url.build()).header("User-Agent", MirrorDownloads.USER_AGENT).build()
+        return MirrorDownloads.read(client, request) { response ->
+            if (allowMissing && response.code == 404) return@read null
             check(response.isSuccessful) { "Modrinth 请求失败：HTTP ${response.code} ${response.body?.string()?.take(500)}" }
-            return json.parseToJsonElement(response.body?.string() ?: error("响应为空"))
+            json.parseToJsonElement(response.body?.string() ?: error("响应为空"))
         }
     }
     fun search(query: String, type: ServerType, mc: String, offset: Int = 0): List<Hit> {
@@ -214,18 +217,35 @@ object Addons {
         require(file.url.toHttpUrl().scheme == "https") { "下载地址必须使用 HTTPS" }
         require(file.sha512 != null || file.sha1 != null) { "下载缺少校验值" }
         val target = ManagedFiles(directory).child(directory, file.name)
-        client.newCall(Request.Builder().url(file.url).header("User-Agent", "MC-Mobile-Server/Android").build()).execute().use { response ->
-            check(response.isSuccessful) { "下载失败：HTTP ${response.code}" }
-            val body = response.body ?: error("下载内容为空")
-            val max = 1024L * 1024 * 1024
-            var bytes = 0L
-            body.byteStream().use { input -> target.outputStream().use { output ->
-                val buffer = ByteArray(64 * 1024)
-                while (true) { val n = input.read(buffer); if (n < 0) break; bytes += n; require(bytes <= max) { "文件大小异常" }; output.write(buffer, 0, n); progress(bytes, body.contentLength()) }
-            } }
+        val request = Request.Builder().url(file.url).header("User-Agent", MirrorDownloads.USER_AGENT).build()
+        val part = File.createTempFile("addon-", ".part", directory)
+        try {
+            MirrorDownloads.read(client, request) { response ->
+                check(response.isSuccessful) { "下载失败：HTTP ${response.code}" }
+                val body = response.body ?: throw IOException("下载内容为空")
+                val max = 1024L * 1024 * 1024
+                val total = body.contentLength()
+                var bytes = 0L
+                body.byteStream().use { input ->
+                    part.outputStream().use { output ->
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            bytes += count
+                            if (bytes > max) throw IOException("文件大小异常")
+                            output.write(buffer, 0, count)
+                            progress(bytes, total)
+                        }
+                    }
+                }
+                val valid = if (file.sha512 != null) hash(part) == file.sha512 else hash(part, "SHA-1") == file.sha1
+                if (!valid) throw IOException("下载校验失败")
+            }
+            ManagedFiles.replace(part, target)
+            return target
+        } finally {
+            part.delete()
         }
-        val valid = if (file.sha512 != null) hash(target) == file.sha512 else hash(target, "SHA-1") == file.sha1
-        if (!valid) { target.delete(); error("下载校验失败") }
-        return target
     }
 }

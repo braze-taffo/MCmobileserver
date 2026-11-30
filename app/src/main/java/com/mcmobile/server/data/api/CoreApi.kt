@@ -1,6 +1,7 @@
 package com.mcmobile.server.data.api
 
 import com.mcmobile.server.core.McVersions
+import com.mcmobile.server.core.net.MirrorDownloads
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -25,12 +26,14 @@ object CoreApi {
         .build()
 
     private suspend fun get(url: String): String = withContext(Dispatchers.IO) {
-        val resp = http.newCall(Request.Builder().url(url).build()).execute()
-        resp.use {
-            if (!it.isSuccessful) throw IOException("HTTP ${it.code} for $url")
-            it.body!!.string()
+        MirrorDownloads.read(http, request(url)) { response ->
+            if (!response.isSuccessful) throw IOException("HTTP ${response.code} for $url")
+            response.body!!.string()
         }
     }
+
+    private fun request(url: String) = Request.Builder().url(url)
+        .header("User-Agent", MirrorDownloads.USER_AGENT).build()
 
     /** 下载到文件，onProgress(已下载字节, 总字节或-1) */
     suspend fun download(
@@ -38,15 +41,15 @@ object CoreApi {
         target: File,
         expectedSha256: String? = null,
         expectedMd5: String? = null,
+        expectedSha1: String? = null,
         onProgress: (Long, Long) -> Unit = { _, _ -> },
     ): File = withContext(Dispatchers.IO) {
-        val resp = http.newCall(Request.Builder().url(url).build()).execute()
-        resp.use { r ->
+        MirrorDownloads.read(http, request(url)) { r ->
             if (!r.isSuccessful) throw IOException("HTTP ${r.code} for $url")
             val body = r.body!!
             val total = body.contentLength()
             target.parentFile?.mkdirs()
-            val tmp = File(target.parentFile, target.name + ".part")
+            val tmp = File.createTempFile("core-", ".part", target.absoluteFile.parentFile)
             try {
                 body.byteStream().use { input ->
                     tmp.outputStream().use { out ->
@@ -61,24 +64,27 @@ object CoreApi {
                         }
                     }
                 }
-                if (expectedSha256 != null) {
-                    val actual = fileDigest(tmp, "SHA-256")
-                    check(actual.equals(expectedSha256, ignoreCase = true)) { "校验失败 sha256=$actual" }
+                if (tmp.length() == 0L || (total >= 0 && tmp.length() != total)) {
+                    throw IOException("核心下载内容不完整")
                 }
-                if (expectedMd5 != null) {
-                    val actual = fileDigest(tmp, "MD5")
-                    check(actual.equals(expectedMd5, ignoreCase = true)) { "校验失败 md5=$actual" }
-                }
+                verifyDigest(tmp, "SHA-256", expectedSha256)
+                verifyDigest(tmp, "MD5", expectedMd5)
+                verifyDigest(tmp, "SHA-1", expectedSha1)
                 java.nio.file.Files.move(
                     tmp.toPath(),
                     target.toPath(),
                     java.nio.file.StandardCopyOption.REPLACE_EXISTING,
                 )
                 target
-            } catch (t: Throwable) {
+            } finally {
                 tmp.delete()
-                throw t
             }
+        }
+    }
+
+    private fun verifyDigest(file: File, algorithm: String, expected: String?) {
+        if (expected != null && !fileDigest(file, algorithm).equals(expected, ignoreCase = true)) {
+            throw IOException("核心文件 $algorithm 校验失败")
         }
     }
 

@@ -1,6 +1,6 @@
 # MC Mobile Server
 
-当前正式版本为 v1.1.0。新增 Purpur 核心支持、7 步向导式建服与 FRP 粘贴配置自动填入。[下载正式版](https://github.com/braze-taffo/MCmobileserver/releases/tag/v1.1.0) · [发行说明](docs/releases/v1.1.0.md)
+当前正式版本为 v1.1.1。应用内的核心、Java 运行时、模组和插件下载优先使用国内缓存镜像。[下载正式版](https://github.com/braze-taffo/MCmobileserver/releases/tag/v1.1.1) · [发行说明](docs/releases/v1.1.1.md)
 
 ## 开源协议
 

@@ -88,7 +88,7 @@ class CoreInstaller(private val context: Context, private val repo: InstanceRepo
                     val detail = CoreApi.vanillaVersionDetail(v.id, v.url, cacheDir())
                     val url = detail.serverUrl ?: error("${instance.mcVersion} 无服务端下载")
                     _progress.value = Progress.Message("下载原版服务端 ${instance.mcVersion} …")
-                    val jar = CoreApi.download(url, File(dir, "server.jar"), null) { d, t ->
+                    val jar = CoreApi.download(url, File(dir, "server.jar"), expectedSha1 = detail.serverSha1) { d, t ->
                         _progress.value = Progress.Downloading("原版服务端", d, t)
                     }
                     InstallOutcome.READY to reconcile(instance, jar, persist = persistReconcile)
@@ -130,7 +130,7 @@ class CoreInstaller(private val context: Context, private val repo: InstanceRepo
                         ?: error("Mojang 清单中找不到 ${instance.mcVersion}")
                     val detail = CoreApi.vanillaVersionDetail(v.id, v.url, cacheDir())
                     val vanillaUrl = detail.serverUrl ?: error("${instance.mcVersion} 无服务端下载")
-                    CoreApi.download(vanillaUrl, File(dir, "server.jar")) { d, t ->
+                    CoreApi.download(vanillaUrl, File(dir, "server.jar"), expectedSha1 = detail.serverSha1) { d, t ->
                         _progress.value = Progress.Downloading("原版服务端", d, t)
                     }
                     val loader = CoreApi.newestStable(CoreApi.fabricLoaderVersions())

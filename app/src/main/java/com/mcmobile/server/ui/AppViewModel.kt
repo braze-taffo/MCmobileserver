@@ -253,7 +253,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 committed = true
 
                 val addonOutcomes = if (request.addons.isNotEmpty() && Addons.loader(persisted.type) != null) {
-                    installer.installAddons(persisted, request.addons, backupsDir(persisted))
+                    installer.installAddons(persisted, request.addons)
                 } else {
                     emptyList()
                 }

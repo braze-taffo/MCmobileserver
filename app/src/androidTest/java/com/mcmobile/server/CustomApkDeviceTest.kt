@@ -30,8 +30,8 @@ class CustomApkDeviceTest : TestCase() {
         val plan = Addons.plan(version, ServerType.FABRIC, "1.21.1")
         val root = File(context.cacheDir, "addon-device-validation").apply { mkdirs() }
         try {
-            AddonInstall.install(root, ServerType.FABRIC, plan, null, File(context.cacheDir, "addon-validation-history")) {}
+            AddonInstall.install(root, ServerType.FABRIC, plan, null) {}
             assertTrue(Addons.local(root, ServerType.FABRIC).any { it.id == "ferritecore" && it.enabled })
-        } finally { root.deleteRecursively(); File(context.cacheDir, "addon-validation-history").deleteRecursively() }
+        } finally { root.deleteRecursively() }
     }
 }

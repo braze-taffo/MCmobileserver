@@ -84,13 +84,13 @@ fun AddonsScreen(vm: AppViewModel, instance: ServerInstance, nav: NavController)
             text = { LazyColumn(Modifier.heightIn(max = 360.dp)) {
                 item { Text("MC ${instance.mcVersion} · $loader\n包含必需依赖，需要先停服。") }
                 items(downloads, key = { it.id }) { Text("${it.name}\n${it.number} · ${releaseLabel(it.releaseType)}", Modifier.padding(vertical = 8.dp)) }
-                item { Text("同 ID 的旧 JAR 会移入备份目录；下载和校验完成后再替换。", style = MaterialTheme.typography.bodySmall) }
+                item { Text("已安装且校验一致的扩展会直接复用。", style = MaterialTheme.typography.bodySmall) }
             } }, confirmButton = { TextButton(enabled = !state.busy, onClick = {
                 val old = previous; plan = null
                 state.work {
                     requireStopped(vm, instance)
                     var lastProgress = 0L
-                    AddonInstall.install(root, instance.type, downloads, old, vm.backupsDir(instance)) {
+                    AddonInstall.install(root, instance.type, downloads, old) {
                         val now = System.nanoTime()
                         if (now - lastProgress > 100_000_000) { state.progress = it; lastProgress = now }
                     }

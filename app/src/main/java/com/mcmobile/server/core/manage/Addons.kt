@@ -212,8 +212,11 @@ object Addons {
         }
         return a.incompatibilities.any { matches(it, b) } || b.incompatibilities.any { matches(it, a) }
     }
+    internal fun installableJar(version: Version): Download =
+        version.files.firstOrNull { it.name.endsWith(".jar", true) } ?: error("没有可安装的 JAR 文件")
+
     fun download(version: Version, directory: File, progress: (Long, Long) -> Unit): File {
-        val file = version.files.firstOrNull { it.name.endsWith(".jar", true) } ?: error("没有可安装的 JAR 文件")
+        val file = installableJar(version)
         require(file.url.toHttpUrl().scheme == "https") { "下载地址必须使用 HTTPS" }
         require(file.sha512 != null || file.sha1 != null) { "下载缺少校验值" }
         val target = ManagedFiles(directory).child(directory, file.name)

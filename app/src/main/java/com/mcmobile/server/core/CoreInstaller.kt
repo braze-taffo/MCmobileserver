@@ -286,12 +286,11 @@ class CoreInstaller(private val context: Context, private val repo: InstanceRepo
 
     /**
      * 复用 [Addons.plan] 与 [AddonInstall.install] 批量安装向导中选中的扩展：
-     * 先跨批次合并依赖约束并拒绝冲突项，再一次性原子提交所有兼容版本，防止后装项覆盖前装项的固定依赖。
+     * 先跨批次合并依赖约束并拒绝冲突项，防止后装项覆盖前装项的固定依赖。
      */
     suspend fun installAddons(
         instance: ServerInstance,
         selected: List<Pair<String, String>>,
-        backupsDir: File,
     ): List<AddonInstallOutcome> = withContext(Dispatchers.IO) {
         if (selected.isEmpty()) return@withContext emptyList()
         if (Addons.loader(instance.type) == null) {
@@ -326,7 +325,6 @@ class CoreInstaller(private val context: Context, private val repo: InstanceRepo
                     type = instance.type,
                     versions = merged.versionsToInstall,
                     previous = null,
-                    history = backupsDir,
                 ) { detail ->
                     _progress.value = Progress.Message("下载安装扩展：$detail")
                 }

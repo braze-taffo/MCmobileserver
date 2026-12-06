@@ -52,8 +52,8 @@ android {
         applicationId = "com.mcmobile.server"
         minSdk = 26
         targetSdk = 35
-        versionCode = 13
-        versionName = "1.1.3"
+        versionCode = 14
+        versionName = "1.1.4"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         externalNativeBuild {
@@ -63,6 +63,8 @@ android {
             }
         }
     }
+
+    sourceSets["main"].jniLibs.srcDir("src/main/geyserNative")
 
     // debug 额外打包 x86_64 供 PC 模拟器 E2E；release 仅 arm64
     buildTypes {

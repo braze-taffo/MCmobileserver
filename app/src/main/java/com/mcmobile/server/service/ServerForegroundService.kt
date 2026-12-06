@@ -294,6 +294,10 @@ class ServerForegroundService : Service() {
                 add("-Dstderr.encoding=UTF-8")
                 add("-Djava.awt.headless=true")
                 add("-Dlog4j2.formatMsgNoLookups=true")
+                val dataChannel = File(applicationInfo.nativeLibraryDir, "libdatachannel-java.so")
+                if (dataChannel.isFile) {
+                    add("-Dlibdatachannel.native.datachannel-java.path=${dataChannel.absolutePath}")
+                }
                 if (s.javaMajor >= 9 && applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) {
                     // init 阶段日志随 fd1 一起落到 logs/jvm-init.log，便于定位 VM 初始化失败
                     add("-Xlog:init,os=info")

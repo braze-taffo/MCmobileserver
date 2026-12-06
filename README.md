@@ -140,7 +140,9 @@ OpenJDK、FRP 及其他第三方组件保留各自的版权、许可证与分发
 5. 隧道独立于 MC 服务器运行，结束联机后在页面或通知中「停止穿透」。退出页面不会停止；应用进程被系统终止后需要手动重启穿透。
 
 支持 Token 认证、TLS、断线重连、最近 300 行日志和独立前台通知。frpc 到 frps 使用 TCP，TLS 默认开启。
-Geyser NetherNet 使用内置信令时，TCP 映射到 Geyser 的信令端口，UDP 映射到 WebRTC 端口。两者默认使用本地 `19132`，公网端口以节点分配为准。
+ARM64 发行版内置供 Geyser NetherNet 使用的 Android WebRTC 原生库。请安装 Geyser 插件并启用 NetherNet。
+使用内置信令时，TCP 映射到 Geyser 的信令端口，UDP 映射到 WebRTC 端口。两者默认使用本地 `19132`，公网端口以节点分配为准。
+使用 Warden 等外部信令时，只需转发 WebRTC 的 UDP 端口，并在 Geyser 中填写公网 UDP 地址。玩家使用 Geyser 控制台给出的信令地址进服。
 Token 存在应用私有存储中，禁用备份；界面掩码显示，日志替换 Token。
 运行配置在停止时删除。仅 ARM64 设备支持穿透；x86_64 调试构建仍可使用其他功能。
 本功能不提供公共节点，不支持需要魔改客户端的服务商、OIDC 或自定义证书配置。

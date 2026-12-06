@@ -8,7 +8,10 @@ import android.os.IBinder
 import android.os.PowerManager
 import com.mcmobile.server.MainActivity
 import com.mcmobile.server.R
+import com.mcmobile.server.core.frp.FrpRegistration
 import com.mcmobile.server.core.frp.FrpStore
+import com.mcmobile.server.core.frp.FrpTunnelStatus
+import com.mcmobile.server.core.frp.recordProxyResponse
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -17,9 +20,8 @@ import java.io.File
 
 data class FrpState(
     val running: Boolean = false,
-    val connected: Boolean = false,
     val message: String = "未启动",
-    val address: String = "",
+    val tunnels: List<FrpTunnelStatus> = emptyList(),
     val logs: List<String> = emptyList(),
 )
 
@@ -45,7 +47,7 @@ class FrpService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == STOP) {
-            mutableState.update { it.copy(running = false, connected = false, message = "已停止") }
+            mutableState.update { it.copy(running = false, tunnels = emptyList(), message = "已停止") }
             stopSelf()
             return START_NOT_STICKY
         }
@@ -63,7 +65,9 @@ class FrpService : Service() {
         job = scope.launch {
             try {
                 val config = withContext(Dispatchers.IO) { FrpStore.load(this@FrpService).also { it.validate() } }
-                mutableState.update { it.copy(address = config.address) }
+                mutableState.update { state ->
+                    state.copy(tunnels = config.proxies.map { FrpTunnelStatus(it.name, it.type, it.address(config.server)) })
+                }
                 withContext(Dispatchers.IO) {
                     val process = synchronized(lock) {
                         check(!destroyed) { "已停止" }
@@ -73,21 +77,22 @@ class FrpService : Service() {
                         ProcessBuilder(executable.absolutePath, "-c", configFile.absolutePath)
                             .directory(filesDir).redirectErrorStream(true).start().also { child = it }
                     }
+                    val secrets = listOf(config.user, config.token).filter { it.isNotEmpty() }.sortedByDescending { it.length }
                     process.inputStream.bufferedReader().useLines { lines ->
                         lines.forEach { raw ->
-                            val line = if (config.token.isEmpty()) raw else raw.replace(config.token, "***")
-                            withContext(Dispatchers.Main) { record(line.take(2000)) }
+                            val masked = secrets.fold(raw) { line, secret -> line.replace(secret, "***") }
+                            withContext(Dispatchers.Main) { record(raw, masked.take(2000)) }
                         }
                     }
                     val code = process.waitFor()
                     withContext(Dispatchers.Main) {
-                        mutableState.update { it.copy(running = false, connected = false, message = "FRP 已退出（$code），请检查日志") }
+                        mutableState.update { it.copy(running = false, tunnels = emptyList(), message = "FRP 已退出（$code），请检查日志") }
                     }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                mutableState.update { it.copy(running = false, connected = false, message = e.message ?: "FRP 启动失败") }
+                mutableState.update { it.copy(running = false, tunnels = emptyList(), message = e.message ?: "FRP 启动失败") }
             } finally {
                 stopSelf()
             }
@@ -95,18 +100,23 @@ class FrpService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun record(line: String) {
+    private fun record(line: String, masked: String) {
         mutableState.update { old ->
-            val next = when {
-                "start proxy success" in line -> old.copy(connected = true, message = "隧道已建立")
-                "start error" in line -> old.copy(connected = false, message = "隧道注册失败，请检查远程端口、名称和节点权限")
-                "login to server failed" in line || "reconnect" in line ||
-                    "connect to server error" in line || "try to connect to server" in line ||
-                    "heartbeat timeout" in line || "session shutdown" in line || "connection is closed" in line ->
-                    old.copy(connected = false, message = "连接中断或登录失败，正在重试…")
-                else -> old
+            val reconnecting = listOf(
+                "login to server failed", "try to reconnect to server", "connect to server error",
+                "try to connect to server", "heartbeat timeout", "session shutdown", "connection is closed",
+            ).any { "] $it" in line }
+            val tunnels = if (reconnecting) old.tunnels.map { it.copy(registration = FrpRegistration.PENDING) }
+                else old.tunnels.recordProxyResponse(line)
+            val message = when {
+                reconnecting -> "正在连接节点…"
+                tunnels == old.tunnels -> old.message
+                tunnels.all { it.registration == FrpRegistration.REGISTERED } ->
+                    if (tunnels.size == 1) "隧道已建立" else "TCP 和 UDP 隧道均已建立"
+                tunnels.any { it.registration == FrpRegistration.REGISTERED } -> "部分隧道已注册"
+                else -> "隧道注册失败，请检查远程端口、名称和节点权限"
             }
-            next.copy(logs = (old.logs + line).takeLast(300))
+            old.copy(tunnels = tunnels, message = message, logs = (old.logs + masked).takeLast(300))
         }
         getSystemService(NotificationManager::class.java).notify(NOTIFICATION, notification(state.value.message))
     }
@@ -134,7 +144,7 @@ class FrpService : Service() {
         wakeLock?.let { if (it.isHeld) it.release() }
         wakeLock = null
         mutableState.update {
-            it.copy(running = false, connected = false, message = if (it.running) "已停止" else it.message)
+            it.copy(running = false, tunnels = emptyList(), message = if (it.running) "已停止" else it.message)
         }
         stopForeground(STOP_FOREGROUND_REMOVE)
         super.onDestroy()

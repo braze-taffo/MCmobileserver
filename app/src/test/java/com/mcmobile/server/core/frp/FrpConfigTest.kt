@@ -22,9 +22,88 @@ class FrpConfigTest {
     @Test fun savedConfigsDefaultToTcpAndPreserveSelectedUdp() {
         val oldConfig = Json.decodeFromString<FrpConfig>("""{"server":"frp.example.com"}""")
         assertEquals(FrpProxyType.TCP, oldConfig.proxyType)
+        assertNull(oldConfig.secondProxy)
 
         val udpConfig = oldConfig.copy(proxyType = FrpProxyType.UDP)
         assertEquals(udpConfig, Json.decodeFromString<FrpConfig>(Json.encodeToString(udpConfig)))
+    }
+
+    @Test fun importsAndSavesTcpAndUdpForTheSamePort() {
+        val ini = """
+            [common]
+            server_addr = frp.example.com
+            [geyser-tcp]
+            type = tcp
+            local_port = 19132
+            remote_port = 35129
+            use_encryption = true
+            [geyser-udp]
+            type = udp
+            local_port = 19132
+            remote_port = 35129
+            use_compression = true
+        """.trimIndent()
+        val toml = """
+            serverAddr = "frp.example.com"
+            start = ["geyser-tcp", "geyser-udp"]
+            [[proxies]]
+            name = "geyser-tcp"
+            type = "tcp"
+            localPort = 19132
+            remotePort = 35129
+            [proxies.transport]
+            useEncryption = true
+            [[proxies]]
+            name = "geyser-udp"
+            type = "udp"
+            localPort = 19132
+            remotePort = 35129
+            [proxies.transport]
+            useCompression = true
+        """.trimIndent()
+        val json = """
+            {
+              "serverAddr": "frp.example.com",
+              "proxies": [
+                {"name":"geyser-tcp","type":"tcp","localPort":19132,"remotePort":35129,"transport":{"useEncryption":true}},
+                {"name":"geyser-udp","type":"udp","localPort":19132,"remotePort":35129,"transport":{"useCompression":true}}
+              ]
+            }
+        """.trimIndent()
+
+        listOf(ini, toml, json).forEach { input ->
+            val config = FrpConfig.parse(input)
+            val saved = Json.decodeFromString<FrpConfig>(Json.encodeToString(config))
+            assertEquals(config, saved)
+            assertEquals(
+                listOf(
+                    FrpProxy("geyser-tcp", FrpProxyType.TCP, "19132", "35129", encryption = true),
+                    FrpProxy("geyser-udp", FrpProxyType.UDP, "19132", "35129", compression = true),
+                ),
+                saved.proxies,
+            )
+            val runtime = Json.parseToJsonElement(saved.clientJson()).jsonObject
+            val proxies = runtime.getValue("proxies").jsonArray.map { it.jsonObject }
+            assertEquals(listOf("tcp", "udp"), proxies.map { it.getValue("type").jsonPrimitive.content })
+            assertEquals(listOf(19132, 19132), proxies.map { it.getValue("localPort").jsonPrimitive.int })
+            assertEquals(listOf(35129, 35129), proxies.map { it.getValue("remotePort").jsonPrimitive.int })
+            assertEquals(listOf(true, false), proxies.map { it.getValue("transport").jsonObject.getValue("useEncryption").jsonPrimitive.boolean })
+            assertEquals(listOf(false, true), proxies.map { it.getValue("transport").jsonObject.getValue("useCompression").jsonPrimitive.boolean })
+        }
+    }
+
+    @Test fun validatesBothTunnelNamesAndPorts() {
+        val second = FrpProxy("geyser-udp", FrpProxyType.UDP, "19133", "35130")
+        val config = FrpConfig(server = "frp.example.com", secondProxy = second)
+        config.validate()
+        listOf(
+            second.copy(name = config.proxyName),
+            second.copy(type = FrpProxyType.TCP),
+            second.copy(localPort = "0"),
+            second.copy(remotePort = "65536"),
+        ).forEach { invalid ->
+            assertThrows(IllegalArgumentException::class.java) { config.copy(secondProxy = invalid).validate() }
+        }
     }
 
     @Test fun udpImportsPreserveTheProxyTypeInRuntimeConfig() {

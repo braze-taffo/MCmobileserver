@@ -10,6 +10,22 @@ enum class FrpProxyType(val configValue: String) {
 }
 
 @Serializable
+data class FrpProxy(
+    val name: String,
+    val type: FrpProxyType = FrpProxyType.TCP,
+    val localPort: String = "",
+    val remotePort: String = "",
+    val publicHost: String = "",
+    val encryption: Boolean = false,
+    val compression: Boolean = false,
+) {
+    fun address(server: String): String {
+        val host = publicHost.ifBlank { server }
+        return (if (':' in host) "[$host]" else host) + ":$remotePort"
+    }
+}
+
+@Serializable
 data class FrpConfig(
     val server: String = "",
     val serverPort: String = "7000",
@@ -25,24 +41,33 @@ data class FrpConfig(
     val proxyEncryption: Boolean = false,
     val proxyCompression: Boolean = false,
     val proxyType: FrpProxyType = FrpProxyType.TCP,
+    val secondProxy: FrpProxy? = null,
 ) {
+    val proxies: List<FrpProxy> get() = listOfNotNull(
+        FrpProxy(proxyName, proxyType, localPort, remotePort, publicHost, proxyEncryption, proxyCompression),
+        secondProxy,
+    )
+
     fun validate() {
         fun host(value: String) = value.isNotBlank() &&
             value.none { it.isWhitespace() || it in "/\\\"[]?#@" } &&
             (':' !in value || value.count { it == ':' } >= 2)
         require(host(server)) { "节点地址只填写域名或 IP，不带协议、端口或方括号" }
-        require(publicHost.isBlank() || host(publicHost)) { "公网地址只填写域名或 IP" }
-        listOf("节点端口" to serverPort, "本地端口" to localPort, "远程端口" to remotePort).forEach { (name, value) ->
-            require(value.toIntOrNull() in 1..65535) { "$name 必须在 1–65535 之间" }
+        require(serverPort.toIntOrNull() in 1..65535) { "节点端口必须在 1–65535 之间" }
+        require(listOf(server, token, user).none { "{{" in it }) { "配置不能包含 FRP 模板表达式" }
+        val tunnels = proxies
+        require(tunnels.map { it.type }.distinct().size == tunnels.size) { "双通道需要一条 TCP 和一条 UDP 隧道" }
+        require(tunnels.map { it.name }.distinct().size == tunnels.size) { "两条隧道需要使用不同的名称" }
+        tunnels.forEach { proxy ->
+            require(proxy.publicHost.isBlank() || host(proxy.publicHost)) { "公网地址只填写域名或 IP" }
+            require(proxy.localPort.toIntOrNull() in 1..65535) { "${proxy.type.name} 本地端口必须在 1–65535 之间" }
+            require(proxy.remotePort.toIntOrNull() in 1..65535) { "${proxy.type.name} 远程端口必须在 1–65535 之间" }
+            require(proxy.name.matches(Regex("[a-zA-Z0-9_-]{1,64}"))) { "隧道名称请使用 1–64 位字母、数字、下划线或短横线" }
+            require("{{" !in proxy.publicHost) { "配置不能包含 FRP 模板表达式" }
         }
-        require(proxyName.matches(Regex("[a-zA-Z0-9_-]{1,64}"))) { "隧道名称请使用 1–64 位字母、数字、下划线或短横线" }
-        require(listOf(server, token, user, proxyName, publicHost).none { "{{" in it }) { "配置不能包含 FRP 模板表达式" }
     }
 
-    val address: String get() {
-        val host = publicHost.ifBlank { server }
-        return (if (':' in host) "[$host]" else host) + ":$remotePort"
-    }
+    val address: String get() = proxies.first().address(server)
 
     fun clientJson(): String {
         validate()
@@ -61,14 +86,16 @@ data class FrpConfig(
                 put("heartbeatTimeout", 30)
             }
             putJsonArray("proxies") {
-                addJsonObject {
-                    put("name", proxyName); put("type", proxyType.configValue)
-                    put("localIP", "127.0.0.1"); put("localPort", localPort.toInt())
-                    put("remotePort", remotePort.toInt())
-                    if (proxyEncryption || proxyCompression) {
-                        putJsonObject("transport") {
-                            put("useEncryption", proxyEncryption)
-                            put("useCompression", proxyCompression)
+                proxies.forEach { proxy ->
+                    addJsonObject {
+                        put("name", proxy.name); put("type", proxy.type.configValue)
+                        put("localIP", "127.0.0.1"); put("localPort", proxy.localPort.toInt())
+                        put("remotePort", proxy.remotePort.toInt())
+                        if (proxy.encryption || proxy.compression) {
+                            putJsonObject("transport") {
+                                put("useEncryption", proxy.encryption)
+                                put("useCompression", proxy.compression)
+                            }
                         }
                     }
                 }
@@ -96,11 +123,11 @@ data class FrpConfig(
         )
 
         /**
-         * 严格解析面板导出的 frpc 配置文件（INI / TOML / JSON），提取单条 TCP 或 UDP 隧道。
+         * 严格解析面板导出的 frpc 配置文件（INI / TOML / JSON），支持各一条 TCP 和 UDP 隧道。
          * - 要求隧道已启用、未被 `start` 排除（精确匹配），并显式提供本地和远程端口。
          * - 保留 `tls_enable`/`transport.tls.enable` 与代理级 `useEncryption`/`useCompression`。
          * - 明确拒绝任何自定义 TLS 证书/CA 参数（即便文件名为 "false"）、附加认证范围（`additionalScopes`）、
-         *   模板表达式、外部 `includes`、插件、多隧道、非 TCP 的 frpc/frps 传输、非 Token 认证、
+         *   模板表达式、外部 `includes`、插件、非 TCP 的 frpc/frps 传输、非 Token 认证、
          *   非 `127.0.0.1` 转发、管理面板及专有参数。
          */
         fun parse(text: String): FrpConfig {
@@ -139,7 +166,7 @@ data class FrpConfig(
             val authObj = authEl as? JsonObject
             val token = authObj?.stringValueCI("token") ?: root.stringValueCI("token").orEmpty()
             val user = root.stringValueCI("user").orEmpty()
-            var publicHost = root.stringValueCI("publicHost", "public_host").orEmpty()
+            val publicHost = root.stringValueCI("publicHost", "public_host").orEmpty().trim()
             var tlsEnable = true
 
             val transportEl = root.entryCI("transport")
@@ -178,12 +205,24 @@ data class FrpConfig(
             val proxiesEl = root.entryCI("proxies")
                 ?: throw IllegalArgumentException("配置缺少 proxies 隧道定义")
             require(proxiesEl is JsonArray) { "proxies 必须为数组" }
-            require(proxiesEl.size == 1) {
+            require(proxiesEl.size in 1..2) {
                 if (proxiesEl.isEmpty()) "配置未包含任何隧道（proxies 为空）"
-                else "当前仅支持导入单条隧道（检测到 ${proxiesEl.size} 条）"
+                else "最多可导入一条 TCP 和一条 UDP 隧道（检测到 ${proxiesEl.size} 条）"
             }
+            val proxies = proxiesEl.map { item ->
+                val proxy = item as? JsonObject ?: throw IllegalArgumentException("隧道配置项格式无效")
+                parseJsonProxy(proxy, publicHost, startFilter)
+            }
+            return FrpConfig(
+                server = server.trim(),
+                serverPort = serverPort.trim(),
+                token = token,
+                user = user.trim(),
+                tlsEnable = tlsEnable,
+            ).withProxies(proxies)
+        }
 
-            val p = proxiesEl[0] as? JsonObject ?: throw IllegalArgumentException("隧道配置项格式无效")
+        private fun parseJsonProxy(p: JsonObject, defaultPublicHost: String, startFilter: Set<String>?): FrpProxy {
             checkForbiddenProxyKeys(p.keys)
             require(p.boolValueCI("enabled") != false) { "该隧道已设为禁用（enabled=false），请启用后再导入" }
             val proxyType = p.stringValueCI("type")?.let(::parseProxyType) ?: FrpProxyType.TCP
@@ -199,9 +238,7 @@ data class FrpConfig(
                 ?: throw IllegalArgumentException("隧道缺少本地端口（localPort）")
             val remotePort = p.portStringCI("remotePort", "remote_port", "publicPort", "public_port")
                 ?: throw IllegalArgumentException("隧道缺少远程端口（remotePort）")
-            if (publicHost.isBlank()) {
-                publicHost = p.stringValueCI("publicHost", "public_host").orEmpty()
-            }
+            val publicHost = defaultPublicHost.ifBlank { p.stringValueCI("publicHost", "public_host").orEmpty().trim() }
 
             var proxyEncryption = p.boolValueCI("use_encryption", "useEncryption") ?: false
             var proxyCompression = p.boolValueCI("use_compression", "useCompression") ?: false
@@ -212,19 +249,14 @@ data class FrpConfig(
                 proxyTransportEl.boolValueCI("useCompression", "use_compression")?.let { proxyCompression = it }
             }
 
-            return FrpConfig(
-                server = server.trim(),
-                serverPort = serverPort.trim(),
-                token = token,
-                user = user.trim(),
-                proxyName = proxyName.trim(),
+            return FrpProxy(
+                name = proxyName.trim(),
+                type = proxyType,
                 localPort = localPort.trim(),
                 remotePort = remotePort.trim(),
-                publicHost = publicHost.trim(),
-                tlsEnable = tlsEnable,
-                proxyEncryption = proxyEncryption,
-                proxyCompression = proxyCompression,
-                proxyType = proxyType,
+                publicHost = publicHost,
+                encryption = proxyEncryption,
+                compression = proxyCompression,
             )
         }
 
@@ -233,20 +265,14 @@ data class FrpConfig(
             var serverPort = "7000"
             var token = ""
             var user = ""
-            var proxyName = ""
-            var localPort = ""
-            var remotePort = ""
             var publicHost = ""
             var tlsEnable = true
-            var proxyEncryption = false
-            var proxyCompression = false
-            var proxyType = FrpProxyType.TCP
             var startFilter: Set<String>? = null
 
             // section: "common", "auth", "transport", "transport.tls", "maybe_log", "proxy", "proxy_transport", "proxy_sub"
             var section = "common"
             var pendingSectionHeader = ""
-            var proxyCount = 0
+            val proxies = mutableListOf<FrpProxy>()
             val seenKeysBySection = mutableMapOf<String, MutableSet<String>>()
             var currentSectionId = "common"
 
@@ -256,11 +282,14 @@ data class FrpConfig(
             }
 
             fun enterProxySection(nameHint: String?) {
-                proxyCount++
-                require(proxyCount <= 1) { "当前仅支持导入单条隧道（检测到多条隧道）" }
+                require(proxies.size < 2) { "最多可导入一条 TCP 和一条 UDP 隧道" }
+                proxies += FrpProxy(nameHint.orEmpty())
                 section = "proxy"
-                currentSectionId = "proxy#$proxyCount"
-                if (!nameHint.isNullOrBlank()) proxyName = nameHint
+                currentSectionId = "proxy#${proxies.size}"
+            }
+
+            fun updateProxy(update: (FrpProxy) -> FrpProxy) {
+                proxies[proxies.lastIndex] = update(proxies.last())
             }
 
             fun applyAuthField(fieldLower: String, rawVal: String, rawName: String) {
@@ -311,8 +340,8 @@ data class FrpConfig(
             fun applyProxyTransportField(fieldLower: String, value: String, rawName: String) {
                 recordKey("proxy.transport.$fieldLower", rawName)
                 when (fieldLower) {
-                    "useencryption", "use_encryption" -> proxyEncryption = parseBooleanStrict(value, rawName)
-                    "usecompression", "use_compression" -> proxyCompression = parseBooleanStrict(value, rawName)
+                    "useencryption", "use_encryption" -> updateProxy { it.copy(encryption = parseBooleanStrict(value, rawName)) }
+                    "usecompression", "use_compression" -> updateProxy { it.copy(compression = parseBooleanStrict(value, rawName)) }
                 }
             }
 
@@ -356,14 +385,14 @@ data class FrpConfig(
                             throw IllegalArgumentException("不支持含 FRP 插件的配置")
                         }
                         joined == "proxies.transport" -> {
-                            require(proxyCount == 1) { "检测到无效的代理子表：[$inner]" }
+                            require(proxies.isNotEmpty()) { "检测到无效的代理子表：[$inner]" }
                             section = "proxy_transport"
-                            currentSectionId = "proxy#$proxyCount.transport"
+                            currentSectionId = "proxy#${proxies.size}"
                         }
                         joined.startsWith("proxies.") -> {
-                            require(proxyCount == 1) { "检测到无效的代理子表：[$inner]" }
+                            require(proxies.isNotEmpty()) { "检测到无效的代理子表：[$inner]" }
                             section = "proxy_sub"
-                            currentSectionId = "proxy#$proxyCount.$joined"
+                            currentSectionId = "proxy#${proxies.size}.$joined"
                         }
                         joined == "log" || joined.startsWith("log.") -> {
                             section = "maybe_log"
@@ -482,7 +511,7 @@ data class FrpConfig(
                     "proxy_sub" -> recordKey(keyJoined, rawKey)
 
                     "proxy" -> when (keyJoined) {
-                        "name" -> { recordKey("name", rawKey); proxyName = value }
+                        "name" -> { recordKey("name", rawKey); updateProxy { it.copy(name = value) } }
                         "enabled" -> {
                             recordKey("enabled", rawKey)
                             require(parseBooleanStrict(value, rawKey)) {
@@ -491,20 +520,20 @@ data class FrpConfig(
                         }
                         "type" -> {
                             recordKey("type", rawKey)
-                            proxyType = parseProxyType(value)
+                            updateProxy { it.copy(type = parseProxyType(value)) }
                         }
                         "localip", "local_ip" -> {
                             recordKey("localIp", rawKey)
                             validateLocalIp(value)
                         }
-                        "localport", "local_port" -> { recordKey("localPort", rawKey); localPort = value }
+                        "localport", "local_port" -> { recordKey("localPort", rawKey); updateProxy { it.copy(localPort = value) } }
                         "remoteport", "remote_port", "publicport", "public_port" -> {
                             recordKey("remotePort", rawKey)
-                            remotePort = value
+                            updateProxy { it.copy(remotePort = value) }
                         }
                         "publichost", "public_host" -> {
                             recordKey("publicHost", rawKey)
-                            if (publicHost.isBlank()) publicHost = value
+                            updateProxy { it.copy(publicHost = value) }
                         }
                         "use_encryption", "useencryption", "transport.useencryption" ->
                             applyProxyTransportField("useencryption", value, rawKey)
@@ -518,29 +547,40 @@ data class FrpConfig(
             require(server.isNotBlank()) {
                 "未能识别节点地址（serverAddr / server_addr），请粘贴完整配置"
             }
-            require(proxyCount == 1) {
-                "配置未包含有效的单条隧道（缺少 [[proxies]] 或 INI 隧道段）"
+            require(proxies.isNotEmpty()) { "配置未包含有效隧道（缺少 [[proxies]] 或 INI 隧道段）" }
+            val parsedProxies = proxies.map { proxy ->
+                require(proxy.name.isNotBlank()) { "隧道缺少名称（name）" }
+                startFilter?.let { require(proxy.name in it) { "隧道「${proxy.name}」未包含在 start 启用列表中" } }
+                require(proxy.localPort.isNotBlank()) { "隧道缺少本地端口（localPort / local_port）" }
+                require(proxy.remotePort.isNotBlank()) { "隧道缺少远程端口（remotePort / remote_port）" }
+                proxy.copy(
+                    name = proxy.name.trim(),
+                    localPort = proxy.localPort.trim(),
+                    remotePort = proxy.remotePort.trim(),
+                    publicHost = publicHost.ifBlank { proxy.publicHost }.trim(),
+                )
             }
-            require(proxyName.isNotBlank()) { "隧道缺少名称（name）" }
-            if (startFilter != null) {
-                require(proxyName in startFilter!!) { "隧道「$proxyName」未包含在 start 启用列表中" }
-            }
-            require(localPort.isNotBlank()) { "隧道缺少本地端口（localPort / local_port）" }
-            require(remotePort.isNotBlank()) { "隧道缺少远程端口（remotePort / remote_port）" }
 
             return FrpConfig(
                 server = server.trim(),
                 serverPort = serverPort.trim(),
                 token = token,
                 user = user.trim(),
-                proxyName = proxyName.trim(),
-                localPort = localPort.trim(),
-                remotePort = remotePort.trim(),
-                publicHost = publicHost.trim(),
                 tlsEnable = tlsEnable,
-                proxyEncryption = proxyEncryption,
-                proxyCompression = proxyCompression,
-                proxyType = proxyType,
+            ).withProxies(parsedProxies)
+        }
+
+        private fun FrpConfig.withProxies(proxies: List<FrpProxy>): FrpConfig {
+            val first = proxies.first()
+            return copy(
+                proxyName = first.name,
+                proxyType = first.type,
+                localPort = first.localPort,
+                remotePort = first.remotePort,
+                publicHost = first.publicHost,
+                proxyEncryption = first.encryption,
+                proxyCompression = first.compression,
+                secondProxy = proxies.getOrNull(1),
             )
         }
 

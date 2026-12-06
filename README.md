@@ -1,6 +1,6 @@
 # MC Mobile Server
 
-当前正式版本为 v1.1.2，更新了模组与插件搜索、安装和文件浏览，并为内置 FRP 增加了 UDP 转发。 [下载正式版](https://github.com/braze-taffo/MCmobileserver/releases/tag/v1.1.2) · [发行说明](docs/releases/v1.1.2.md)
+当前正式版本为 v1.1.3，内置 FRP 可在同一节点同时运行 TCP 和 UDP 两条隧道。 [下载正式版](https://github.com/braze-taffo/MCmobileserver/releases/tag/v1.1.3) · [发行说明](docs/releases/v1.1.3.md)
 
 ## 开源协议
 
@@ -129,17 +129,18 @@ OpenJDK、FRP 及其他第三方组件保留各自的版权、许可证与分发
 
 ## FRP 内网穿透
 
-首页「内网穿透」可配置并启动一条标准 FRP TCP 或 UDP 隧道。内置官方
+首页「内网穿透」可在同一节点启动一条 TCP 隧道、一条 UDP 隧道，或同时启动各一条。内置官方
 [frpc 0.71.0](https://github.com/fatedier/frp/releases/tag/v0.71.0) Android ARM64 客户端，
 构建时自动下载并校验 SHA-256，Apache-2.0 许可证随 APK 打包。
 
 1. 准备自建或服务商提供的 frps 节点，取得节点地址、控制端口、Token 和可用的远程端口。
 2. 启动本地服务并按其监听协议选择 TCP 或 UDP。Java 版 Minecraft 联机选择 TCP，本地端口填写 `server.properties` 的 `server-port`（默认 25565），`server-ip` 留空以接受本地回环连接。
 3. 填写 FRP 配置（或点击「粘贴配置文件自动填入」，支持解析标准 INI / TOML / JSON 片段并自动填充，同时可切换 TLS 开关）并启动穿透。隧道名称在同一节点上必须唯一；节点要求 `user` 前缀时填写对应值。
-4. 显示「隧道已建立」后复制公网地址。节点防火墙和安全组需要开放对应协议的远程端口，UDP 隧道放行 UDP 端口。
+4. 启动后分别查看 TCP 和 UDP 的注册状态，复制已注册隧道的公网地址。节点防火墙和安全组需要开放对应协议的远程端口。
 5. 隧道独立于 MC 服务器运行，结束联机后在页面或通知中「停止穿透」。退出页面不会停止；应用进程被系统终止后需要手动重启穿透。
 
 支持 Token 认证、TLS、断线重连、最近 300 行日志和独立前台通知。frpc 到 frps 使用 TCP，TLS 默认开启。
+Geyser NetherNet 使用内置信令时，TCP 映射到 Geyser 的信令端口，UDP 映射到 WebRTC 端口。两者默认使用本地 `19132`，公网端口以节点分配为准。
 Token 存在应用私有存储中，禁用备份；界面掩码显示，日志替换 Token。
 运行配置在停止时删除。仅 ARM64 设备支持穿透；x86_64 调试构建仍可使用其他功能。
 本功能不提供公共节点，不支持需要魔改客户端的服务商、OIDC 或自定义证书配置。

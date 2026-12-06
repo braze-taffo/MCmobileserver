@@ -20,7 +20,9 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
 import com.mcmobile.server.core.frp.FrpConfig
+import com.mcmobile.server.core.frp.FrpProxy
 import com.mcmobile.server.core.frp.FrpProxyType
+import com.mcmobile.server.core.frp.FrpRegistration
 import com.mcmobile.server.core.frp.FrpStore
 import com.mcmobile.server.service.FrpService
 import kotlinx.coroutines.Dispatchers
@@ -86,13 +88,47 @@ fun FrpScreen(nav: NavController) {
                         selected = config.proxyType == type,
                         onClick = { config = config.copy(proxyType = type) },
                         label = { Text(type.name) },
-                        enabled = editable,
+                        enabled = editable && config.secondProxy == null,
                     )
                 }
             }
             FrpField("本地端口", config.localPort, editable, number = true) { config = config.copy(localPort = it) }
             FrpField("远程端口（节点允许的端口）", config.remotePort, editable, number = true) { config = config.copy(remotePort = it) }
             FrpField("玩家连接域名 / IP（可选，默认节点地址）", config.publicHost, editable) { config = config.copy(publicHost = it.trim()) }
+            val second = config.secondProxy
+            if (second == null) {
+                val otherType = FrpProxyType.entries.first { it != config.proxyType }
+                OutlinedButton(enabled = editable, onClick = {
+                    config = config.copy(secondProxy = FrpProxy(
+                        name = "${config.proxyName.take(60)}-${otherType.configValue}",
+                        type = otherType,
+                        localPort = config.localPort,
+                        remotePort = config.remotePort,
+                        publicHost = config.publicHost,
+                    ))
+                }) { Text("添加 ${otherType.name} 隧道") }
+            } else {
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("${second.type.name} 隧道", style = MaterialTheme.typography.titleMedium)
+                        FrpField("隧道名称（同节点需唯一）", second.name, editable) {
+                            config = config.copy(secondProxy = second.copy(name = it.trim()))
+                        }
+                        FrpField("本地端口", second.localPort, editable, number = true) {
+                            config = config.copy(secondProxy = second.copy(localPort = it))
+                        }
+                        FrpField("远程端口（节点允许的端口）", second.remotePort, editable, number = true) {
+                            config = config.copy(secondProxy = second.copy(remotePort = it))
+                        }
+                        FrpField("玩家连接域名 / IP（可选，默认节点地址）", second.publicHost, editable) {
+                            config = config.copy(secondProxy = second.copy(publicHost = it.trim()))
+                        }
+                        TextButton(enabled = editable, onClick = { config = config.copy(secondProxy = null) }) {
+                            Text("移除 ${second.type.name} 隧道")
+                        }
+                    }
+                }
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -114,16 +150,21 @@ fun FrpScreen(nav: NavController) {
                     Button(onClick = { save(true) }, enabled = editable && supported) { Text("启动穿透") }
                 }
             }
-            if (state.connected) {
+            if (state.tunnels.isNotEmpty()) {
                 Card(Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(16.dp)) {
-                        Text("公网联机地址：${state.address}")
-                        Text("隧道已注册。本地服务需要正在监听，节点防火墙也需要放行对应协议的远程端口。", style = MaterialTheme.typography.bodySmall)
-                        TextButton(onClick = {
-                            context.getSystemService(ClipboardManager::class.java)
-                                .setPrimaryClip(ClipData.newPlainText("Minecraft 公网地址", state.address))
-                            message = "联机地址已复制"
-                        }) { Text("复制地址") }
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        state.tunnels.forEach { tunnel ->
+                            Text("${tunnel.type.name} · ${tunnel.registration.label}", style = MaterialTheme.typography.titleSmall)
+                            Text(tunnel.address)
+                            if (tunnel.registration == FrpRegistration.REGISTERED) {
+                                TextButton(onClick = {
+                                    context.getSystemService(ClipboardManager::class.java)
+                                        .setPrimaryClip(ClipData.newPlainText("${tunnel.type.name} 公网地址", tunnel.address))
+                                    message = "${tunnel.type.name} 地址已复制"
+                                }) { Text("复制 ${tunnel.type.name} 地址") }
+                            }
+                        }
+                        Text("本地服务需要正在监听，节点防火墙也需要放行对应协议的远程端口。", style = MaterialTheme.typography.bodySmall)
                     }
                 }
             }
@@ -131,7 +172,7 @@ fun FrpScreen(nav: NavController) {
             androidx.compose.foundation.text.selection.SelectionContainer {
                 Text(state.logs.joinToString("\n").ifBlank { "暂无日志" }, style = MaterialTheme.typography.bodySmall)
             }
-            Text("内置 frpc 0.71.0 · fatedier/frp · Apache-2.0\n支持 TCP / UDP 转发和 Token 认证，TLS 默认开启。",
+            Text("内置 frpc 0.71.0 · fatedier/frp · Apache-2.0\n同一节点可同时运行 TCP 和 UDP 隧道，TLS 默认开启。",
                 style = MaterialTheme.typography.bodySmall)
         }
     }
@@ -169,7 +210,7 @@ private fun PasteFrpConfigDialog(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    "粘贴服务商面板（如 ChmlFrp）导出的完整配置，可将单条 TCP 或 UDP 隧道填入表单。",
+                    "粘贴服务商面板（如 ChmlFrp）导出的完整配置，支持一条 TCP、UDP 或同一节点的 TCP 和 UDP 两条隧道。",
                     style = MaterialTheme.typography.bodySmall,
                 )
                 if (!canImport) {
@@ -201,20 +242,15 @@ private fun PasteFrpConfigDialog(
                                     "用户前缀：${p.user.ifBlank { "未设置" }}",
                                     style = MaterialTheme.typography.bodySmall,
                                 )
-                                Text("隧道名：${p.proxyName}", style = MaterialTheme.typography.bodySmall)
-                                Text("转发协议：${p.proxyType.name}", style = MaterialTheme.typography.bodySmall)
-                                Text("端口映射：127.0.0.1:${p.localPort} → ${p.address}", style = MaterialTheme.typography.bodySmall)
                                 Text("TLS 加密：${if (p.tlsEnable) "开启" else "关闭"}", style = MaterialTheme.typography.bodySmall)
-                                if (p.proxyEncryption || p.proxyCompression) {
-                                    Text(
-                                        "代理传输：${listOfNotNull(if (p.proxyEncryption) "加密" else null, if (p.proxyCompression) "压缩" else null).joinToString(" + ")}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                    )
+                                p.proxies.forEach { proxy ->
+                                    Text("${proxy.type.name} · ${proxy.name}", style = MaterialTheme.typography.labelMedium)
+                                    Text("127.0.0.1:${proxy.localPort} → ${proxy.address(p.server)}", style = MaterialTheme.typography.bodySmall)
+                                    if (proxy.encryption || proxy.compression) {
+                                        val options = listOfNotNull(if (proxy.encryption) "加密" else null, if (proxy.compression) "压缩" else null)
+                                        Text("代理传输：${options.joinToString(" + ")}", style = MaterialTheme.typography.bodySmall)
+                                    }
                                 }
-                                Text(
-                                    "公网域名：${p.publicHost.ifBlank { "留空（默认节点地址）" }}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                )
                             }
                         }
                     },

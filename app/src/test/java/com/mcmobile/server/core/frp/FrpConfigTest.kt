@@ -1,5 +1,6 @@
 package com.mcmobile.server.core.frp
 
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.*
 import org.junit.Assert.*
 import org.junit.Test
@@ -16,6 +17,56 @@ class FrpConfigTest {
         assertEquals("127.0.0.1", proxy["localIP"]!!.jsonPrimitive.content)
         assertEquals(25566, proxy["localPort"]!!.jsonPrimitive.int)
         assertEquals(30001, proxy["remotePort"]!!.jsonPrimitive.int)
+    }
+
+    @Test fun savedConfigsDefaultToTcpAndPreserveSelectedUdp() {
+        val oldConfig = Json.decodeFromString<FrpConfig>("""{"server":"frp.example.com"}""")
+        assertEquals(FrpProxyType.TCP, oldConfig.proxyType)
+
+        val udpConfig = oldConfig.copy(proxyType = FrpProxyType.UDP)
+        assertEquals(udpConfig, Json.decodeFromString<FrpConfig>(Json.encodeToString(udpConfig)))
+    }
+
+    @Test fun udpImportsPreserveTheProxyTypeInRuntimeConfig() {
+        val inputs = listOf(
+            """
+            [common]
+            server_addr = frp.example.com
+            tls_enable = false
+            [game]
+            type = udp
+            local_port = 19132
+            remote_port = 40001
+            """.trimIndent(),
+            """
+            serverAddr = "frp.example.com"
+            transport.tls.enable = false
+            [[proxies]]
+            name = "game"
+            type = "udp"
+            localPort = 19132
+            remotePort = 40001
+            """.trimIndent(),
+            """
+            {
+              "serverAddr": "frp.example.com",
+              "transport": {"protocol": "tcp", "tls": {"enable": false}},
+              "proxies": [{"name": "game", "type": "udp", "localPort": 19132, "remotePort": 40001}]
+            }
+            """.trimIndent(),
+        )
+
+        inputs.forEach { input ->
+            val config = FrpConfig.parse(input)
+            assertEquals(FrpProxyType.UDP, config.proxyType)
+            val json = Json.parseToJsonElement(config.clientJson()).jsonObject
+            assertFalse(json["transport"]!!.jsonObject["tls"]!!.jsonObject["enable"]!!.jsonPrimitive.boolean)
+            val proxy = json["proxies"]!!.jsonArray.single().jsonObject
+            assertEquals("udp", proxy["type"]!!.jsonPrimitive.content)
+            assertEquals("127.0.0.1", proxy["localIP"]!!.jsonPrimitive.content)
+            assertEquals(19132, proxy["localPort"]!!.jsonPrimitive.int)
+            assertEquals(40001, proxy["remotePort"]!!.jsonPrimitive.int)
+        }
     }
 
     @Test fun rejectsInvalidPortsAndHosts() {
@@ -181,8 +232,9 @@ class FrpConfigTest {
             """{"serverAddr":"frp.example.com","proxies":[{"name":"mc","type":"tcp","localIp":"192.168.1.5","localPort":25565,"remotePort":25565}]}""",
             // 模板注入
             "[common]\nserver_addr = frp.example.com\ntoken = {{ .Envs.SECRET }}\n[mc]\ntype = tcp\nlocal_port = 25565\nremote_port = 25565",
-            // 非 TCP 代理 / 非 TCP 传输 / 自定义 CA 证书验证 / 禁用隧道 / start 排除 / SakuraFrp 专有参数
-            "serverAddr = \"frp.example.com\"\n[[proxies]]\nname = \"mc\"\ntype = \"udp\"\nlocalPort = 25565\nremotePort = 25565",
+            // 不支持的代理类型 / 非 TCP 传输 / 自定义 CA 证书验证 / 禁用隧道 / start 排除 / SakuraFrp 专有参数
+            "serverAddr = \"frp.example.com\"\n[[proxies]]\nname = \"mc\"\ntype = \"http\"\nlocalPort = 25565\nremotePort = 25565",
+            """{"serverAddr":"frp.example.com","proxies":[{"name":"mc","type":"sudp","localPort":25565,"remotePort":25565}]}""",
             "serverAddr = \"frp.example.com\"\ntransport.protocol = \"quic\"\n[[proxies]]\nname = \"mc\"\ntype = \"tcp\"\nlocalPort = 25565\nremotePort = 25565",
             "serverAddr = \"frp.example.com\"\ntransport.tls.trustedCaFile = \"/etc/ca.pem\"\n[[proxies]]\nname = \"mc\"\ntype = \"tcp\"\nlocalPort = 25565\nremotePort = 25565",
             "serverAddr = \"frp.example.com\"\ntransport.tls.trustedCaFile = \"false\"\n[[proxies]]\nname = \"mc\"\ntype = \"tcp\"\nlocalPort = 25565\nremotePort = 25565",

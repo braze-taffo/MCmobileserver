@@ -12,6 +12,16 @@
 
 公网 443 的证书签发验证连接被重置，因此 Caddy 使用专用 CA 并自动续签服务端证书。APK 只在访问 `114.66.37.16` 时信任仓库里的 [公开根证书](../app/src/main/res/raw/download_mirror_ca.pem)。Caddy 的 CA 状态保存在 `/var/lib/mcmobile-edge-tls`。重装或迁移时需恢复这份受限状态目录，确保已安装的 APK 继续信任镜像。
 
+## POST 通道（2026-12-06）
+
+Modrinth 的批量哈希识别（`POST /v2/version_files`）与检查更新（`POST /v2/version_file/{hash}/update`）走独立前缀 `https://114.66.37.16/mc-mirror/v1-post/`，与按 URL 缓存的 GET 通道分开：
+
+- 国内机 [edge-site.nginx](../tools/download-mirror/edge-site.nginx) 的 `/mc-mirror/v1-post/` 只放行 POST（其它方法 403），原样转发请求体并固定 `Content-Type: application/json`，响应不进缓存（`proxy_cache off`）。
+- SERVER203 的 [origin.nginx](../tools/download-mirror/origin.nginx) 只放行这两个路径（一个 `location =`、一个匹配 128 位十六进制哈希的正则），由 nginx 直接回源 `api.modrinth.com`；Go 源站只允许 GET/HEAD，所以不走它。通道里的其它路径一律 404（兜底 location 不能加 `^~`，否则会盖掉正则）。
+- 应用侧 `MirrorDownloads.mirrorUrl` 只对这两个接口返回镜像地址，`read` 保留方法与请求体（并去掉 Cookie／Authorization）；一次性请求体不走镜像。镜像或直连都失败时，调用方退回原有的 GET 兜底。
+
+实测（用真实 SHA-512）：批量识别与检查更新都 200 且返回正确版本；同一 URL 换请求体得到不同结果（没进缓存）；GET 该通道 403，其它路径 404。
+
 ## 验证
 
 ~~~bash

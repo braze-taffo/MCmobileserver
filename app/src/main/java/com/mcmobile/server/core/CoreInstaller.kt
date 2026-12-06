@@ -21,18 +21,12 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 
 /** 下载核心文件到实例目录（Vanilla/Paper/Folia/Purpur/Fabric 完成即用；Forge/NeoForge 还需跑安装器） */
 class CoreInstaller(private val context: Context, private val repo: InstanceRepository) {
 
     enum class InstallOutcome { READY, NEED_INSTALLER, FAILED }
-
-    data class AddonSearchState(
-        val query: String = "",
-        val hits: List<Addons.Hit> = emptyList(),
-        val error: String? = null,
-        val loading: Boolean = false,
-    )
 
     data class AddonInstallOutcome(
         val projectId: String,
@@ -267,23 +261,6 @@ class CoreInstaller(private val context: Context, private val repo: InstanceRepo
         }
     }
 
-    /** 在 Modrinth 上按关键词搜索兼容该核心与 MC 版本的插件/模组 */
-    suspend fun searchAddons(query: String, type: ServerType, mcVersion: String): AddonSearchState =
-        withContext(Dispatchers.IO) {
-            if (Addons.loader(type) == null) {
-                return@withContext AddonSearchState(query = query, error = "原版服务端不支持加载模组或插件")
-            }
-            if (mcVersion.isBlank()) {
-                return@withContext AddonSearchState(query = query, error = "请先确定 Minecraft 版本")
-            }
-            try {
-                val page = Addons.searchPage(query, type, mcVersion)
-                AddonSearchState(query = query, hits = page.hits)
-            } catch (e: Exception) {
-                AddonSearchState(query = query, error = e.message ?: e.toString())
-            }
-        }
-
     /**
      * 复用 [Addons.plan] 与 [AddonInstall.install] 批量安装向导中选中的扩展：
      * 先跨批次合并依赖约束并拒绝冲突项，防止后装项覆盖前装项的固定依赖。
@@ -437,6 +414,10 @@ class CoreInstaller(private val context: Context, private val repo: InstanceRepo
 
 /** UI 进程的启动/停止控制 + EULA + Forge/NeoForge 安装编排 */
 class ServerController(private val context: Context, private val repo: InstanceRepository) {
+    companion object {
+        // 手动开服和定时重启使用不同的 ServerController，但操作同一实例目录。
+        private val startingOrInstallingAddons = ConcurrentHashMap.newKeySet<String>()
+    }
 
     sealed interface StartResult {
         data object Started : StartResult
@@ -445,6 +426,26 @@ class ServerController(private val context: Context, private val repo: InstanceR
     }
 
     suspend fun start(instance: ServerInstance): StartResult {
+        if (!startingOrInstallingAddons.add(instance.id)) {
+            return StartResult.Error("该服务器正在启动或安装模组，请稍后重试")
+        }
+        try {
+            return startInternal(instance)
+        } finally {
+            startingOrInstallingAddons.remove(instance.id)
+        }
+    }
+
+    internal suspend fun <T> withAddonInstall(instanceId: String, install: suspend () -> T): T {
+        check(startingOrInstallingAddons.add(instanceId)) { "该服务器正在启动或安装模组，请稍后重试" }
+        try {
+            return install()
+        } finally {
+            startingOrInstallingAddons.remove(instanceId)
+        }
+    }
+
+    private suspend fun startInternal(instance: ServerInstance): StartResult {
         val dir = repo.instanceDir(instance)
         // 「所有文件访问权限」被撤销后，外部目录连 stat 都会被拒，看起来就像"目录不存在"。
         // 这是可恢复的（重新授权即可），必须说清楚而不是让用户去找目录。
@@ -470,7 +471,7 @@ class ServerController(private val context: Context, private val repo: InstanceR
             // 安装产物（unix_args.txt）可能已经在了，只是上次没来得及回写 installed
             // （安装器跑完进程被强制结束、App 被杀等）。这种情况直接自愈，别白白再装一遍。
             if (verifyInstalled(instance)) {
-                return start(instance.copy(installed = true))
+                return startInternal(instance.copy(installed = true))
             }
             // 需要（重新）跑安装器：下载好了 installer.jar 才会走到这里
             val installer = File(dir, "installer.jar")

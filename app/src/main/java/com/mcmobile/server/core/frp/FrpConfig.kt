@@ -4,6 +4,12 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
 
 @Serializable
+enum class FrpProxyType(val configValue: String) {
+    TCP("tcp"),
+    UDP("udp"),
+}
+
+@Serializable
 data class FrpConfig(
     val server: String = "",
     val serverPort: String = "7000",
@@ -18,6 +24,7 @@ data class FrpConfig(
     /** 代理级传输加密/压缩（如 ChmlFrp v0.8.0 的 [proxies.transport]） */
     val proxyEncryption: Boolean = false,
     val proxyCompression: Boolean = false,
+    val proxyType: FrpProxyType = FrpProxyType.TCP,
 ) {
     fun validate() {
         fun host(value: String) = value.isNotBlank() &&
@@ -55,7 +62,7 @@ data class FrpConfig(
             }
             putJsonArray("proxies") {
                 addJsonObject {
-                    put("name", proxyName); put("type", "tcp")
+                    put("name", proxyName); put("type", proxyType.configValue)
                     put("localIP", "127.0.0.1"); put("localPort", localPort.toInt())
                     put("remotePort", remotePort.toInt())
                     if (proxyEncryption || proxyCompression) {
@@ -89,11 +96,12 @@ data class FrpConfig(
         )
 
         /**
-         * 严格解析面板导出的 frpc 配置文件（INI / TOML / JSON），提取受支持的单条 TCP 隧道字段。
-         * - 要求显式存在且仅存在 1 条已启用且未被 `start` 排除（精确匹配）的 TCP 隧道，且显式提供本地/远程端口。
+         * 严格解析面板导出的 frpc 配置文件（INI / TOML / JSON），提取单条 TCP 或 UDP 隧道。
+         * - 要求隧道已启用、未被 `start` 排除（精确匹配），并显式提供本地和远程端口。
          * - 保留 `tls_enable`/`transport.tls.enable` 与代理级 `useEncryption`/`useCompression`。
          * - 明确拒绝任何自定义 TLS 证书/CA 参数（即便文件名为 "false"）、附加认证范围（`additionalScopes`）、
-         *   模板表达式、外部 `includes`、插件、多隧道、非 TCP 协议/认证方式、非 `127.0.0.1` 转发、管理面板及专有参数。
+         *   模板表达式、外部 `includes`、插件、多隧道、非 TCP 的 frpc/frps 传输、非 Token 认证、
+         *   非 `127.0.0.1` 转发、管理面板及专有参数。
          */
         fun parse(text: String): FrpConfig {
             val raw = text.trim()
@@ -172,14 +180,13 @@ data class FrpConfig(
             require(proxiesEl is JsonArray) { "proxies 必须为数组" }
             require(proxiesEl.size == 1) {
                 if (proxiesEl.isEmpty()) "配置未包含任何隧道（proxies 为空）"
-                else "当前仅支持导入单条 TCP 隧道（检测到 ${proxiesEl.size} 条）"
+                else "当前仅支持导入单条隧道（检测到 ${proxiesEl.size} 条）"
             }
 
             val p = proxiesEl[0] as? JsonObject ?: throw IllegalArgumentException("隧道配置项格式无效")
             checkForbiddenProxyKeys(p.keys)
             require(p.boolValueCI("enabled") != false) { "该隧道已设为禁用（enabled=false），请启用后再导入" }
-            val type = p.stringValueCI("type")?.lowercase()
-            require(type == null || type == "tcp") { "内置 FRP 仅支持 TCP 隧道，不支持 type=$type" }
+            val proxyType = p.stringValueCI("type")?.let(::parseProxyType) ?: FrpProxyType.TCP
             val localIp = p.stringValueCI("localIP", "local_ip")?.trim()
             validateLocalIp(localIp)
 
@@ -217,6 +224,7 @@ data class FrpConfig(
                 tlsEnable = tlsEnable,
                 proxyEncryption = proxyEncryption,
                 proxyCompression = proxyCompression,
+                proxyType = proxyType,
             )
         }
 
@@ -232,6 +240,7 @@ data class FrpConfig(
             var tlsEnable = true
             var proxyEncryption = false
             var proxyCompression = false
+            var proxyType = FrpProxyType.TCP
             var startFilter: Set<String>? = null
 
             // section: "common", "auth", "transport", "transport.tls", "maybe_log", "proxy", "proxy_transport", "proxy_sub"
@@ -248,7 +257,7 @@ data class FrpConfig(
 
             fun enterProxySection(nameHint: String?) {
                 proxyCount++
-                require(proxyCount <= 1) { "当前仅支持导入单条 TCP 隧道（检测到多条隧道）" }
+                require(proxyCount <= 1) { "当前仅支持导入单条隧道（检测到多条隧道）" }
                 section = "proxy"
                 currentSectionId = "proxy#$proxyCount"
                 if (!nameHint.isNullOrBlank()) proxyName = nameHint
@@ -482,9 +491,7 @@ data class FrpConfig(
                         }
                         "type" -> {
                             recordKey("type", rawKey)
-                            require(value.equals("tcp", ignoreCase = true)) {
-                                "内置 FRP 仅支持 TCP 隧道，不支持 type=$value"
-                            }
+                            proxyType = parseProxyType(value)
                         }
                         "localip", "local_ip" -> {
                             recordKey("localIp", rawKey)
@@ -512,7 +519,7 @@ data class FrpConfig(
                 "未能识别节点地址（serverAddr / server_addr），请粘贴完整配置"
             }
             require(proxyCount == 1) {
-                "配置未包含有效的单条 TCP 隧道（缺少 [[proxies]] 或 INI 隧道段）"
+                "配置未包含有效的单条隧道（缺少 [[proxies]] 或 INI 隧道段）"
             }
             require(proxyName.isNotBlank()) { "隧道缺少名称（name）" }
             if (startFilter != null) {
@@ -533,8 +540,13 @@ data class FrpConfig(
                 tlsEnable = tlsEnable,
                 proxyEncryption = proxyEncryption,
                 proxyCompression = proxyCompression,
+                proxyType = proxyType,
             )
         }
+
+        private fun parseProxyType(value: String): FrpProxyType =
+            FrpProxyType.entries.firstOrNull { it.configValue.equals(value, ignoreCase = true) }
+                ?: throw IllegalArgumentException("内置 FRP 支持 TCP 或 UDP 隧道，无法导入 type=$value")
 
         private fun parseBooleanStrict(value: String, field: String): Boolean = when (value.lowercase()) {
             "true" -> true

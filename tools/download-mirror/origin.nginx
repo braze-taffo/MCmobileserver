@@ -12,3 +12,91 @@ location ^~ /mc-mirror/v1/ {
     gzip off;
     access_log off;
 }
+
+# MC 百科第三方接口（中文名 -> 英文名）：只放行 /s/key=...，不允许查询串。
+# 比 /mc-mirror/v1/ 前缀更长，因此优先匹配；上游走 systemd-resolved 动态解析（Vercel 国内 IP 会变）。
+location ^~ /mc-mirror/v1/mcmod-api.zkitefly.eu.org/ {
+    allow 114.66.37.16;
+    allow 127.0.0.1;
+    deny all;
+    limit_except GET HEAD { deny all; }
+    if ($args != "") { return 404; }
+    if ($uri !~ "^/mc-mirror/v1/mcmod-api\.zkitefly\.eu\.org/s/key=[^/]+$") { return 404; }
+    resolver 127.0.0.53 valid=300s ipv6=off;
+    set $mcmod_upstream "mcmod-api.zkitefly.eu.org";
+    rewrite ^/mc-mirror/v1/mcmod-api\.zkitefly\.eu\.org/(.*)$ /$1 break;
+    proxy_pass https://$mcmod_upstream;
+    proxy_ssl_server_name on;
+    proxy_ssl_name mcmod-api.zkitefly.eu.org;
+    proxy_ssl_verify on;
+    proxy_ssl_verify_depth 3;
+    proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
+    proxy_set_header Host mcmod-api.zkitefly.eu.org;
+    proxy_set_header User-Agent "MC-Mobile-Server/download-mirror (https://github.com/braze-taffo/MCmobileserver)";
+    proxy_set_header Connection "";
+    proxy_http_version 1.1;
+    proxy_connect_timeout 8s;
+    proxy_read_timeout 25s;
+    proxy_buffering off;
+    gzip off;
+    access_log off;
+}
+
+# POST 通道：批量哈希识别（/v2/version_files）与检查更新（/v2/version_file/{hash}/update）。
+# Go 源站只允许 GET/HEAD，这两个接口由 nginx 直接回源 Modrinth；响应不进缓存。
+location = /mc-mirror/v1-post/api.modrinth.com/v2/version_files {
+    allow 114.66.37.16;
+    allow 127.0.0.1;
+    deny all;
+    limit_except POST { deny all; }
+    client_max_body_size 1m;
+    resolver 127.0.0.53 valid=300s ipv6=off;
+    set $modrinth_post_upstream "api.modrinth.com";
+    rewrite ^/mc-mirror/v1-post/api\.modrinth\.com/(.*)$ /$1 break;
+    proxy_pass https://$modrinth_post_upstream;
+    proxy_ssl_server_name on;
+    proxy_ssl_name api.modrinth.com;
+    proxy_ssl_verify on;
+    proxy_ssl_verify_depth 3;
+    proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
+    proxy_set_header Host api.modrinth.com;
+    proxy_set_header User-Agent "MC-Mobile-Server/download-mirror (https://github.com/braze-taffo/MCmobileserver)";
+    proxy_set_header Content-Type "application/json";
+    proxy_set_header Connection "";
+    proxy_http_version 1.1;
+    proxy_connect_timeout 8s;
+    proxy_read_timeout 25s;
+    proxy_buffering off;
+    gzip off;
+    access_log off;
+}
+
+location ~ "^/mc-mirror/v1-post/api[.]modrinth[.]com/v2/version_file/[a-f0-9]{128}/update$" {
+    allow 114.66.37.16;
+    allow 127.0.0.1;
+    deny all;
+    limit_except POST { deny all; }
+    client_max_body_size 1m;
+    resolver 127.0.0.53 valid=300s ipv6=off;
+    set $modrinth_post_upstream "api.modrinth.com";
+    rewrite ^/mc-mirror/v1-post/api\.modrinth\.com/(.*)$ /$1 break;
+    proxy_pass https://$modrinth_post_upstream;
+    proxy_ssl_server_name on;
+    proxy_ssl_name api.modrinth.com;
+    proxy_ssl_verify on;
+    proxy_ssl_verify_depth 3;
+    proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
+    proxy_set_header Host api.modrinth.com;
+    proxy_set_header User-Agent "MC-Mobile-Server/download-mirror (https://github.com/braze-taffo/MCmobileserver)";
+    proxy_set_header Content-Type "application/json";
+    proxy_set_header Connection "";
+    proxy_http_version 1.1;
+    proxy_connect_timeout 8s;
+    proxy_read_timeout 25s;
+    proxy_buffering off;
+    gzip off;
+    access_log off;
+}
+
+# 通道里的其它路径一律拒绝；这里不能加 ^~，否则会盖掉上面的正则 location。
+location /mc-mirror/v1-post/ { return 404; }

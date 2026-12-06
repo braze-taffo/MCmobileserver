@@ -20,6 +20,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
 import com.mcmobile.server.core.frp.FrpConfig
+import com.mcmobile.server.core.frp.FrpProxyType
 import com.mcmobile.server.core.frp.FrpStore
 import com.mcmobile.server.service.FrpService
 import kotlinx.coroutines.Dispatchers
@@ -61,8 +62,8 @@ fun FrpScreen(nav: NavController) {
     }) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("连接自建或服务商提供的 frps 节点，让外网玩家加入你的 Java 版服务器。")
-            Text("先启动 Minecraft 服务器，本地端口须与 server.properties 中的 server-port 一致（默认 25565）。穿透独立运行，结束联机后请单独停止。",
+            Text("连接自建或服务商提供的 frps 节点，将本地端口映射到公网。")
+            Text("Java 版 Minecraft 联机请选择 TCP，本地端口填写 server.properties 中的 server-port（默认 25565）。穿透独立运行，结束联机后请单独停止。",
                 style = MaterialTheme.typography.bodySmall)
             if (!supported) Text("内置 FRP 仅支持 ARM64 设备，当前设备不可启动。", color = MaterialTheme.colorScheme.error)
             val editable = loaded && !busy && !state.running
@@ -78,7 +79,18 @@ fun FrpScreen(nav: NavController) {
             FrpField("Token（节点无认证时留空）", config.token, editable, secret = true) { config = config.copy(token = it) }
             FrpField("用户前缀 user（可选）", config.user, editable) { config = config.copy(user = it.trim()) }
             FrpField("隧道名称（同节点需唯一）", config.proxyName, editable) { config = config.copy(proxyName = it.trim()) }
-            FrpField("本地 MC 端口", config.localPort, editable, number = true) { config = config.copy(localPort = it) }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                Text("转发协议", style = MaterialTheme.typography.bodyLarge)
+                FrpProxyType.entries.forEach { type ->
+                    FilterChip(
+                        selected = config.proxyType == type,
+                        onClick = { config = config.copy(proxyType = type) },
+                        label = { Text(type.name) },
+                        enabled = editable,
+                    )
+                }
+            }
+            FrpField("本地端口", config.localPort, editable, number = true) { config = config.copy(localPort = it) }
             FrpField("远程端口（节点允许的端口）", config.remotePort, editable, number = true) { config = config.copy(remotePort = it) }
             FrpField("玩家连接域名 / IP（可选，默认节点地址）", config.publicHost, editable) { config = config.copy(publicHost = it.trim()) }
             Row(
@@ -106,7 +118,7 @@ fun FrpScreen(nav: NavController) {
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp)) {
                         Text("公网联机地址：${state.address}")
-                        Text("隧道已注册；实际联机还需 MC 正在监听、节点防火墙开放远程端口。", style = MaterialTheme.typography.bodySmall)
+                        Text("隧道已注册。本地服务需要正在监听，节点防火墙也需要放行对应协议的远程端口。", style = MaterialTheme.typography.bodySmall)
                         TextButton(onClick = {
                             context.getSystemService(ClipboardManager::class.java)
                                 .setPrimaryClip(ClipData.newPlainText("Minecraft 公网地址", state.address))
@@ -119,7 +131,7 @@ fun FrpScreen(nav: NavController) {
             androidx.compose.foundation.text.selection.SelectionContainer {
                 Text(state.logs.joinToString("\n").ifBlank { "暂无日志" }, style = MaterialTheme.typography.bodySmall)
             }
-            Text("内置 frpc 0.71.0 · fatedier/frp · Apache-2.0\n支持标准 TCP + Token，TLS 已启用；需要定制客户端的节点可能不兼容。",
+            Text("内置 frpc 0.71.0 · fatedier/frp · Apache-2.0\n支持 TCP / UDP 转发和 Token 认证，TLS 默认开启。",
                 style = MaterialTheme.typography.bodySmall)
         }
     }
@@ -157,7 +169,7 @@ private fun PasteFrpConfigDialog(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    "粘贴服务商面板（如 ChmlFrp）导出的完整配置，系统会解析受支持的单条 TCP 隧道字段并替换当前表单。",
+                    "粘贴服务商面板（如 ChmlFrp）导出的完整配置，可将单条 TCP 或 UDP 隧道填入表单。",
                     style = MaterialTheme.typography.bodySmall,
                 )
                 if (!canImport) {
@@ -190,6 +202,7 @@ private fun PasteFrpConfigDialog(
                                     style = MaterialTheme.typography.bodySmall,
                                 )
                                 Text("隧道名：${p.proxyName}", style = MaterialTheme.typography.bodySmall)
+                                Text("转发协议：${p.proxyType.name}", style = MaterialTheme.typography.bodySmall)
                                 Text("端口映射：127.0.0.1:${p.localPort} → ${p.address}", style = MaterialTheme.typography.bodySmall)
                                 Text("TLS 加密：${if (p.tlsEnable) "开启" else "关闭"}", style = MaterialTheme.typography.bodySmall)
                                 if (p.proxyEncryption || p.proxyCompression) {

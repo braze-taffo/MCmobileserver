@@ -1,5 +1,6 @@
 package com.mcmobile.server.ui
 
+import android.net.Uri
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.*
@@ -15,6 +16,8 @@ import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
 import com.mcmobile.server.ui.console.ConsoleScreen
 import com.mcmobile.server.ui.create.CreateScreen
+import com.mcmobile.server.ui.manage.AddonSearchViewModel
+import com.mcmobile.server.ui.manage.AddonsViewModel
 import com.mcmobile.server.ui.home.HomeScreen
 import com.mcmobile.server.ui.settings.SettingsScreen
 
@@ -31,12 +34,15 @@ object Routes {
     const val MANAGE = "manage/{id}"
     const val PLAYERS = "players/{id}"
     const val ADDONS = "addons/{id}"
+    const val ADDON_PROJECT = "addons/{id}/project/{projectId}?title={title}&author={author}"
     const val WORLDS = "worlds/{id}"
     const val LOGS = "logs/{id}"
     const val TASKS = "tasks/{id}"
     fun manage(id: String) = "manage/$id"
     fun players(id: String) = "players/$id"
     fun addons(id: String) = "addons/$id"
+    fun addonProject(id: String, projectId: String, title: String, author: String) =
+        "addons/$id/project/$projectId?title=${Uri.encode(title)}&author=${Uri.encode(author)}"
     fun worlds(id: String) = "worlds/$id"
     fun logs(id: String) = "logs/$id"
     fun tasks(id: String) = "tasks/$id"
@@ -50,7 +56,12 @@ object Routes {
 }
 
 @Composable
-fun MCServerApp(vm: AppViewModel = viewModel(), updates: UpdateViewModel = viewModel()) {
+fun MCServerApp(
+    vm: AppViewModel = viewModel(),
+    updates: UpdateViewModel = viewModel(),
+    addons: AddonsViewModel = viewModel(),
+    search: AddonSearchViewModel = viewModel(),
+) {
     val nav = rememberNavController()
     val context = LocalContext.current
     val view = LocalView.current
@@ -86,7 +97,7 @@ fun MCServerApp(vm: AppViewModel = viewModel(), updates: UpdateViewModel = viewM
     NavHost(navController = nav, startDestination = Routes.HOME) {
         composable(Routes.HOME) { com.mcmobile.server.ui.home.DashboardScreen(vm, updates, nav) }
         composable(Routes.SERVERS) { HomeScreen(vm, nav) }
-        composable(Routes.CREATE) { CreateScreen(vm, nav) }
+        composable(Routes.CREATE) { CreateScreen(vm, search, nav) }
         composable(Routes.PACK_IMPORT) { com.mcmobile.server.ui.create.PackImportScreen(vm, nav) }
         composable(Routes.CONSOLE) { ConsoleScreen(vm, nav) }
         composable(Routes.SETTINGS) { SettingsScreen(vm, nav, updates) }
@@ -99,12 +110,32 @@ fun MCServerApp(vm: AppViewModel = viewModel(), updates: UpdateViewModel = viewM
                 if (instance == null) Text("实例不存在") else when (route) {
                     Routes.MANAGE -> com.mcmobile.server.ui.manage.ServerOverviewScreen(vm, instance, nav)
                     Routes.PLAYERS -> com.mcmobile.server.ui.manage.PlayersScreen(vm, instance, nav)
-                    Routes.ADDONS -> com.mcmobile.server.ui.manage.AddonsScreen(vm, instance, nav)
+                    Routes.ADDONS -> com.mcmobile.server.ui.manage.AddonsScreen(vm, addons, search, instance, nav)
                     Routes.WORLDS -> com.mcmobile.server.ui.manage.WorldsScreen(vm, instance, nav)
                     Routes.LOGS -> com.mcmobile.server.ui.manage.LogsScreen(vm, instance, nav)
                     Routes.TASKS -> com.mcmobile.server.ui.manage.TasksScreen(vm, instance, nav)
                 }
             }
+        }
+        composable(
+            Routes.ADDON_PROJECT,
+            arguments = listOf(
+                androidx.navigation.navArgument("title") { defaultValue = "" },
+                androidx.navigation.navArgument("author") { defaultValue = "" },
+            ),
+        ) { entry ->
+            val instance = instances.firstOrNull { it.id == entry.arguments?.getString("id") }
+            val projectId = entry.arguments?.getString("projectId").orEmpty()
+            if (instance == null) Text("实例不存在")
+            else com.mcmobile.server.ui.manage.AddonProjectScreen(
+                vm,
+                addons,
+                instance,
+                projectId,
+                entry.arguments?.getString("title").orEmpty(),
+                entry.arguments?.getString("author").orEmpty(),
+                nav,
+            )
         }
         composable(Routes.PROPERTIES) { entry ->
             val id = entry.arguments?.getString("id")

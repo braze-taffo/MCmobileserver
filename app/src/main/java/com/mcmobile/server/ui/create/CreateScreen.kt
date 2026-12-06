@@ -74,9 +74,12 @@ import com.mcmobile.server.data.StorageKind
 import com.mcmobile.server.data.api.CoreApi
 import com.mcmobile.server.ui.AppViewModel
 import com.mcmobile.server.ui.Routes
+import com.mcmobile.server.ui.manage.AddonHitCard
+import com.mcmobile.server.ui.manage.AddonSearchPanel
+import com.mcmobile.server.ui.manage.AddonSearchState
+import com.mcmobile.server.ui.manage.AddonSearchViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -155,7 +158,7 @@ private val STEP_TITLES = listOf(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun CreateScreen(vm: AppViewModel, nav: NavController) {
+fun CreateScreen(vm: AppViewModel, search: AddonSearchViewModel, nav: NavController) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -210,13 +213,9 @@ fun CreateScreen(vm: AppViewModel, nav: NavController) {
     var onlineMode by rememberSaveable { mutableStateOf(true) }
     var whiteList by rememberSaveable { mutableStateOf(false) }
 
-    // 可选附加组件（Modrinth）：projectId -> title
-    var addonQuery by remember { mutableStateOf("") }
-    var addonSearchState by remember { mutableStateOf(CoreInstaller.AddonSearchState()) }
-    var addonSearching by remember { mutableStateOf(false) }
+    // 可选附加组件（Modrinth）：projectId -> title；搜索、排序、分页由共享的 AddonSearchViewModel 持有
     var selectedAddons by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
-    var addonSearchJob by remember { mutableStateOf<Job?>(null) }
-    var addonSearchEpoch by remember { mutableIntStateOf(0) }
+    val searchState by search.state.collectAsState()
 
     val progress by vm.installer.progress.collectAsState()
     val wizardState by vm.wizardCreateState.collectAsState()
@@ -265,7 +264,7 @@ fun CreateScreen(vm: AppViewModel, nav: NavController) {
 
     DisposableEffect(Unit) {
         onDispose {
-            addonSearchJob?.cancel()
+            search.cancel()
             if (!importOwnedByViewModel) importFilePath?.let { File(it).delete() }
         }
     }
@@ -282,12 +281,6 @@ fun CreateScreen(vm: AppViewModel, nav: NavController) {
     }
 
     fun clearAddonState() {
-        addonSearchJob?.cancel()
-        addonSearchJob = null
-        addonSearchEpoch++
-        addonSearching = false
-        addonQuery = ""
-        addonSearchState = CoreInstaller.AddonSearchState()
         selectedAddons = emptyMap()
     }
 
@@ -296,6 +289,7 @@ fun CreateScreen(vm: AppViewModel, nav: NavController) {
 
     // 切换核心类型或 MC 版本时，清空已失效的附加组件搜索与勾选
     LaunchedEffect(type, mcText) {
+        search.bind(type, mcText)
         clearAddonState()
     }
 
@@ -655,38 +649,19 @@ fun CreateScreen(vm: AppViewModel, nav: NavController) {
                 4 -> AddonsStep(
                     typeLabel = type?.label.orEmpty(),
                     mcVersion = mcText,
-                    query = addonQuery,
-                    onQueryChange = { addonQuery = it },
-                    searchState = addonSearchState,
-                    searching = addonSearching,
+                    state = searchState,
+                    onInput = { search.setInput(it) },
+                    onSubmit = { search.submit() },
+                    onSort = { search.setSort(it) },
+                    onCategory = { search.toggleCategory(it) },
+                    onPrevious = { search.previousPage() },
+                    onNext = { search.nextPage() },
                     selectedAddons = selectedAddons,
                     onToggle = { hit ->
                         selectedAddons = if (hit.id in selectedAddons) {
                             selectedAddons - hit.id
                         } else {
                             selectedAddons + (hit.id to hit.title)
-                        }
-                    },
-                    onSearch = {
-                        val t = type ?: return@AddonsStep
-                        val queryNow = addonQuery
-                        val mcNow = mcText
-                        if (queryNow.isNotBlank() && !addonSearching) {
-                            addonSearchJob?.cancel()
-                            val epoch = ++addonSearchEpoch
-                            addonSearching = true
-                            addonSearchJob = scope.launch {
-                                try {
-                                    val state = vm.installer.searchAddons(queryNow, t, mcNow)
-                                    if (addonSearchEpoch == epoch) {
-                                        addonSearchState = state
-                                    }
-                                } finally {
-                                    if (addonSearchEpoch == epoch) {
-                                        addonSearching = false
-                                    }
-                                }
-                            }
                         }
                     },
                 )
@@ -1089,13 +1064,15 @@ private fun SettingSwitchRow(
 private fun AddonsStep(
     typeLabel: String,
     mcVersion: String,
-    query: String,
-    onQueryChange: (String) -> Unit,
-    searchState: CoreInstaller.AddonSearchState,
-    searching: Boolean,
+    state: AddonSearchState,
+    onInput: (String) -> Unit,
+    onSubmit: () -> Unit,
+    onSort: (Addons.Sort) -> Unit,
+    onCategory: (String) -> Unit,
+    onPrevious: () -> Unit,
+    onNext: () -> Unit,
     selectedAddons: Map<String, String>,
     onToggle: (Addons.Hit) -> Unit,
-    onSearch: () -> Unit,
 ) {
     Column(
         modifier = Modifier
@@ -1116,73 +1093,29 @@ private fun AddonsStep(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
-        }
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            OutlinedTextField(
-                value = query,
-                onValueChange = onQueryChange,
-                label = { Text("名称或关键词（推荐英文）") },
-                modifier = Modifier.weight(1f),
-                singleLine = true,
-            )
-            Button(onClick = onSearch, enabled = query.isNotBlank() && !searching) {
-                Text(if (searching) "…" else "搜索")
-            }
-        }
-        if (searchState.error != null) {
-            Text("搜索出错：${searchState.error}", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-        }
-        if (searching) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
-                CircularProgressIndicator()
-            }
-        } else if (searchState.hits.isNotEmpty()) {
-            LazyColumn(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                items(searchState.hits, key = { it.id }) { hit ->
-                    val checked = hit.id in selectedAddons
-                    Card(onClick = { onToggle(hit) }, modifier = Modifier.fillMaxWidth()) {
-                        Row(
-                            modifier = Modifier.padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Checkbox(checked = checked, onCheckedChange = null)
-                            Spacer(Modifier.width(8.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(hit.title, fontWeight = FontWeight.Medium)
-                                Text(
-                                    hit.description.ifBlank { "ID: ${hit.id}" },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    "${hit.downloads} 次下载",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        } else if (searchState.query.isNotBlank()) {
-            Text(
-                "没有找到兼容的结果，可尝试英文名称或创建后再到「模组与插件」页浏览。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
         } else {
             Text(
                 "可直接点右下角跳过，创建完成后也能在管理页随时安装或更新。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        AddonSearchPanel(
+            state = state,
+            onInput = onInput,
+            onSubmit = onSubmit,
+            onSort = onSort,
+            onCategory = onCategory,
+            onPrevious = onPrevious,
+            onNext = onNext,
+            modifier = Modifier.weight(1f),
+        ) { hit ->
+            val checked = hit.id in selectedAddons
+            AddonHitCard(
+                hit = hit,
+                installed = false,
+                onClick = { onToggle(hit) },
+                trailing = { Checkbox(checked = checked, onCheckedChange = null) },
             )
         }
     }

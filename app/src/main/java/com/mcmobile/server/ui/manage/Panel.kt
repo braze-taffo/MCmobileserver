@@ -77,7 +77,7 @@ fun Confirm(title: String, text: String, close: () -> Unit, confirm: () -> Unit)
         dismissButton = { TextButton(onClick = close) { Text("取消") } })
 }
 
-suspend fun requireStopped(vm: AppViewModel, instance: ServerInstance) {
-    val running = com.mcmobile.server.core.console.ConsoleSession.activeServer(attempts = 1)
+suspend fun requireStopped(vm: AppViewModel, instance: ServerInstance, attempts: Int = 1) {
+    val running = com.mcmobile.server.core.console.ConsoleSession.activeServer(attempts = attempts)
     require(!vm.isRunning(instance.id) && running?.instanceId != instance.id) { "请先停止该服务器，再执行此操作" }
 }

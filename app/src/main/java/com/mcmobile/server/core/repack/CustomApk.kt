@@ -69,10 +69,13 @@ object CustomApk {
                             (name.endsWith(".RSA", true) || name.endsWith(".DSA", true) || name.endsWith(".EC", true) ||
                              name.endsWith(".SF", true) || name.equals("META-INF/MANIFEST.MF", true))) continue
                         val rewritten = ZipEntry(name)
-                        // Android 11+ requires resources.arsc to be stored and aligned.
-                        if (name == "resources.arsc") {
+                        // Android 11+ requires resources.arsc to be stored and aligned; keep bundled JRE zips
+                        // stored as well so repacking avoids re-deflating ~97 MB and AssetManager avoids StreamingZipInflater.
+                        val keepStored = name == "resources.arsc" ||
+                            (name.startsWith("assets/jre/") && name.endsWith(".zip") && entry.size >= 0 && entry.crc >= 0)
+                        if (keepStored) {
                             rewritten.method = ZipEntry.STORED
-                            rewritten.size = entry.size; rewritten.crc = entry.crc
+                            rewritten.size = entry.size; rewritten.compressedSize = entry.size; rewritten.crc = entry.crc
                             val remainder = ((counted.count + 30 + name.toByteArray(Charsets.UTF_8).size) % 4).toInt()
                             if (remainder != 0) rewritten.extra = ByteArray(4 + (4 - remainder) % 4).apply {
                                 this[0] = 0xfe.toByte(); this[1] = 0xca.toByte(); this[2] = (size - 4).toByte()

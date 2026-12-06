@@ -52,8 +52,8 @@ android {
         applicationId = "com.mcmobile.server"
         minSdk = 26
         targetSdk = 35
-        versionCode = 11
-        versionName = "1.1.1"
+        versionCode = 12
+        versionName = "1.1.2"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         externalNativeBuild {
@@ -85,6 +85,9 @@ android {
                     storePassword = props.getProperty("storePassword")
                     keyAlias = props.getProperty("keyAlias")
                     keyPassword = props.getProperty("keyPassword")
+                    enableV1Signing = false
+                    enableV2Signing = true
+                    enableV3Signing = true
                 }
             }
         }
@@ -99,6 +102,11 @@ android {
     }
     buildFeatures {
         compose = true
+    }
+    androidResources {
+        // 内嵌 JRE 压缩包已是 ZIP，二次 DEFLATE 仅省 ~1.7MB，却迫使 AssetManager 走 StreamingZipInflater，
+        // 在部分机型或重签包上易触发无详情 IOException；STORED 存储更稳且可加快首次解压。
+        noCompress += "zip"
     }
     packaging {
         jniLibs {
@@ -147,6 +155,9 @@ dependencies {
     implementation(libs.coroutines.android)
     implementation(libs.serialization.json)
     implementation(libs.okhttp)
+    implementation(libs.coil.compose)
+    implementation(libs.commonmark)
+    implementation(libs.commonmark.gfm.tables)
     implementation("org.apache.commons:commons-compress:1.27.1")
     implementation("org.tukaani:xz:1.10")
     implementation("com.android.tools.build:apksig:8.7.3")

@@ -41,4 +41,36 @@ server {
         proxy_force_ranges on;
         add_header X-Mirror-Cache $upstream_cache_status always;
     }
+
+    # POST 通道：只放行 Modrinth 的批量哈希识别与检查更新，请求体原样回源，响应不进缓存。
+    location ^~ /mc-mirror/v1-post/ {
+        limit_except POST { deny all; }
+        limit_conn mcmobile_client 8;
+        limit_conn mcmobile_total 128;
+        limit_req zone=mcmobile_requests burst=24 nodelay;
+        limit_req_status 429;
+        limit_conn_status 429;
+        client_max_body_size 1m;
+
+        proxy_pass https://mcmobile_origin;
+        proxy_http_version 1.1;
+        proxy_pass_request_headers off;
+        proxy_pass_request_body on;
+        proxy_set_header Host tellev.click;
+        proxy_set_header Connection "";
+        proxy_set_header Content-Type "application/json";
+        proxy_set_header Content-Length $content_length;
+        proxy_ssl_server_name on;
+        proxy_ssl_name tellev.click;
+        proxy_ssl_verify on;
+        proxy_ssl_verify_depth 3;
+        proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
+        proxy_connect_timeout 6s;
+        proxy_read_timeout 30s;
+
+        # POST 的响应取决于请求体：不能进缓存
+        proxy_cache off;
+        proxy_no_cache 1;
+        proxy_cache_bypass 1;
+    }
 }

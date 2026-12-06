@@ -83,6 +83,11 @@ object JreManager {
             libjvmFile(context, javaMajor).exists()
     }
 
+    private fun apkPaths(context: Context): List<String> = buildList {
+        context.applicationInfo.sourceDir?.takeIf { it.isNotBlank() }?.let(::add)
+        context.applicationInfo.splitSourceDirs?.filter { it.isNotBlank() }?.let(::addAll)
+    }
+
     /**
      * 把 APK 里的 `lib/<abi>/libjvm<major>.so` 落一份到 `<javaHome>/lib/server/libjvm.so`。
      * 原生库仍然由 APK 提供（jniLibs 打包），这里只是让它出现在 HotSpot 期望的位置。
@@ -97,20 +102,31 @@ object JreManager {
         // 先写临时文件再换名：直写 dest 的话拷贝中途被杀会留下"非空但残缺"的假完成文件，
         // 之后所有启动都会 dlopen 失败且 isReady 仍显示就绪
         val tmp = File(dest.parentFile, "libjvm.so.tmp-${android.os.Process.myPid()}")
-        java.util.zip.ZipFile(File(context.applicationInfo.sourceDir)).use { zf ->
-            val entry = zf.getEntry(entryName)
-                ?: throw IllegalStateException("APK 内缺少原生库 $entryName")
-            zf.getInputStream(entry).use { input ->
-                tmp.outputStream().use { input.copyTo(it) }
+        try {
+            var extracted = false
+            for (apkPath in apkPaths(context).distinct()) {
+                val apkFile = File(apkPath)
+                if (!apkFile.isFile) continue
+                java.util.zip.ZipFile(apkFile).use { zf ->
+                    val entry = zf.getEntry(entryName) ?: return@use
+                    zf.getInputStream(entry).use { input ->
+                        tmp.outputStream().use { input.copyTo(it, 64 * 1024) }
+                    }
+                    extracted = true
+                }
+                if (extracted) break
             }
-        }
-        setPerms(tmp, executable = true)
-        dest.delete()
-        if (!tmp.renameTo(dest)) {
+            if (!extracted) throw IllegalStateException("APK 内缺少原生库 $entryName")
+            setPerms(tmp, executable = true)
+            dest.delete()
+            if (!tmp.renameTo(dest)) {
+                throw IllegalStateException("libjvm 落盘失败: ${dest.absolutePath}")
+            }
+            return dest
+        } catch (t: Throwable) {
             tmp.delete()
-            throw IllegalStateException("libjvm 落盘失败: ${dest.absolutePath}")
+            throw t
         }
-        return dest
     }
 
     /** 幂等：已解压则直接返回；否则后台解压并更新 [state]。 */
@@ -200,18 +216,23 @@ object JreManager {
         // 无论哪一方被杀/失败，home 要么是旧内容要么是某一方完整切换的结果，
         // 绝不会出现"带 .mcs-extracted 标记的残缺目录"。
         val staging = File(home.parentFile, "staging-$javaMajor-${android.os.Process.myPid()}")
+        // 文件名带 pid：并发解压时不会互相截断对方的临时 zip
+        val tmpZip = File(appContext.cacheDir, "jre-$abi-$javaMajor-${android.os.Process.myPid()}.zip")
         var stage = "读取内嵌运行时压缩包"
         try {
             staging.deleteRecursively()
+            tmpZip.delete()
             home.parentFile?.mkdirs()
 
-            // assets 流直接接 ZipInputStream 在部分设备上会解出 0 字节小文件，
-            // 先原样拷成临时文件再用 ZipFile 按条目读，稳定且能取真实总数算进度。
-            // 文件名带 pid：并发解压时不会互相截断对方的临时 zip
-            val tmpZip = File(appContext.cacheDir, "jre-$abi-$javaMajor-${android.os.Process.myPid()}.zip")
-            appContext.assets.open("jre/$abi/$javaMajor.zip").use { input ->
-                tmpZip.outputStream().use { input.copyTo(it) }
-            }
+            // assets 流直接接 ZipInputStream 在部分设备上会解出 0 字节小文件，且 AssetManager 的
+            // StreamingZipInflater 读压缩大文件在部分机型/重签包上会抛空消息 IOException；
+            // 优先通过 ZipFile 从 APK 原样拷成临时文件（失败再回退 AssetManager），再按条目解压。
+            val assetPath = "jre/$abi/$javaMajor.zip"
+            BundledJreArchive.copyTo(
+                apkPaths = apkPaths(appContext),
+                assetPath = assetPath,
+                destination = tmpZip,
+            ) { appContext.assets.open(assetPath) }
             stage = "解压内嵌运行时"
             java.util.zip.ZipFile(tmpZip).use { zf ->
                 val entries = zf.entries().toList()
@@ -257,6 +278,8 @@ object JreManager {
             // 只清自己的 staging。home 可能是并发方刚切换好的完整目录，绝不能删
             staging.deleteRecursively()
             reportFailure(appContext, javaMajor, stage, t)
+        } finally {
+            tmpZip.delete()
         }
     }
 

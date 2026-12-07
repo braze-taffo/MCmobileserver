@@ -515,10 +515,12 @@ class ServerController(private val context: Context, private val repo: InstanceR
         return StartResult.Started
     }
 
-    /** 安装器跑完后调用：检测 unix_args.txt → 标记 installed */
+    /** 安装器跑完后调用：检测 unix_args.txt 或低版本 Forge 核心 JAR → 标记 installed */
     suspend fun verifyInstalled(instance: ServerInstance): Boolean {
         val dir = repo.instanceDir(instance)
-        val ok = com.mcmobile.server.core.launch.LaunchArgfiles.findUnixArgsFile(dir) != null
+        val ok = com.mcmobile.server.core.launch.LaunchSpecBuilder.isForgeFamilyInstalled(
+            dir, instance.type, instance.mcVersion, instance.coreVersion,
+        )
         if (ok && !instance.installed) repo.update(instance.copy(installed = true))
         return ok
     }

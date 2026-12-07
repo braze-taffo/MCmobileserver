@@ -52,8 +52,8 @@ android {
         applicationId = "com.mcmobile.server"
         minSdk = 26
         targetSdk = 35
-        versionCode = 14
-        versionName = "1.1.4"
+        versionCode = 15
+        versionName = "1.1.5"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         externalNativeBuild {
@@ -117,6 +117,8 @@ android {
             keepDebugSymbols += "**/libfrpc.so"
             // mobile 构建已做过符号剥离；AGP 再 strip 会损坏 libjvm.so
             keepDebugSymbols += "**/libjvm*.so"
+            // CMake 已按 Release 做过 --strip-unneeded，直接保留已验证的二进制字节
+            keepDebugSymbols += "**/libdatachannel-java.so"
         }
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"

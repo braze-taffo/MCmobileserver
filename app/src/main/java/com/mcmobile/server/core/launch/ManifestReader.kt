@@ -13,9 +13,11 @@ object ManifestReader {
         }
     }.getOrDefault(emptyList())
 
-    fun readMainClass(jar: File): String? = runCatching {
+    fun readMainClass(jar: File): String? = readAttribute(jar, "Main-Class")
+
+    fun readAttribute(jar: File, name: String): String? = runCatching {
         JarFile(jar).use { jf ->
-            jf.manifest?.mainAttributes?.getValue("Main-Class")
+            jf.manifest?.mainAttributes?.getValue(name)
         }
     }.getOrNull()
 }

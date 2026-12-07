@@ -62,19 +62,26 @@ object ServerPack {
                 if (entry !in runnable.map { it.name } || (opts + args).any { it.any { c -> c in "$%&|<>;`" } }) return@firstNotNullOfOrNull null
                 Triple(entry, opts, args)
             } } }
+        val legacyForge = if (argFile == null) {
+            com.mcmobile.server.core.launch.LaunchSpecBuilder.findLegacyForgeJar(directory)
+                ?.takeIf { found -> runnable.any { it.name == found.name } }
+        } else null
         val preferred = when {
             argFile != null -> null
             script != null -> runnable.first { it.name == script.first }
             runnable.any { it.name == "fabric-server-launch.jar" } -> runnable.first { it.name == "fabric-server-launch.jar" }
             declared.any { it.second.kind == CoreJarInspector.Kind.FABRIC } -> declared.first { it.second.kind == CoreJarInspector.Kind.FABRIC }.first
+            legacyForge != null -> runnable.first { it.name == legacyForge.name }
             runnable.size == 1 -> runnable.single()
             else -> null
         }
+        val preferredMeta = preferred?.let { com.mcmobile.server.core.launch.LaunchSpecBuilder.detectLegacyForgeMetadata(it) }
         val info = preferred?.let { CoreJarInspector.detect(it) }
         val path = argFile?.relativeTo(directory)?.invariantSeparatorsPath
         val type = when {
             path?.contains("net/neoforged/") == true -> ServerType.NEOFORGE
             path?.contains("net/minecraftforge/") == true -> ServerType.FORGE
+            legacyForge != null && preferred?.name == legacyForge.name -> ServerType.FORGE
             info?.kind != null -> ServerType.valueOf(info.kind.name)
             preferred?.name?.contains("fabric", true) == true -> ServerType.FABRIC
             preferred?.name?.contains("forge", true) == true -> ServerType.FORGE
@@ -84,12 +91,14 @@ object ServerPack {
             preferred != null -> ServerType.VANILLA
             else -> null
         }
-        val core = argFile?.parentFile?.name ?: info?.coreVersion
-        val mc = info?.mcVersion ?: when (type) {
-            ServerType.NEOFORGE -> core?.let { McVersions.mcVersionOfNeoForge(it) }
-            ServerType.FORGE -> core?.substringBefore('-')?.takeIf { it.matches(Regex("1\\.\\d+(\\.\\d+)?")) }
-            else -> null
-        } ?: jars.firstNotNullOfOrNull { CoreJarInspector.detect(it)?.mcVersion }
+        val core = argFile?.parentFile?.name ?: info?.coreVersion ?: preferredMeta?.forgeVersion
+        val mc = info?.mcVersion
+            ?: preferredMeta?.mcVersion?.takeIf { type == ServerType.FORGE }
+            ?: when (type) {
+                ServerType.NEOFORGE -> core?.let { McVersions.mcVersionOfNeoForge(it) }
+                ServerType.FORGE -> core?.substringBefore('-')?.takeIf { it.matches(Regex("1\\.\\d+(\\.\\d+)?")) }
+                else -> null
+            } ?: jars.firstNotNullOfOrNull { CoreJarInspector.detect(it)?.mcVersion }
             ?: jars.firstNotNullOfOrNull { Regex("(?<!\\d)(1\\.\\d{1,2}(?:\\.\\d{1,2})?)(?!\\d)").find(it.name)?.value }
         val notes = buildList {
             if (argFile == null && preferred == null) add(if (runnable.isEmpty()) "未找到可直接启动的入口；安装器和下载引导器不属于完整服务端包" else "发现多个启动 JAR，请手动选择实际入口")

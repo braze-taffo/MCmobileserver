@@ -167,4 +167,91 @@ class LaunchSpecBuilderTest {
             assertEquals(listOf("--safeMode", "nogui"), spec.args)
         }
     }
+
+    private fun jarWithClassPath(
+        dir: File,
+        name: String,
+        mainClass: String,
+        classPath: String,
+        installer: Boolean = false,
+        extraManifest: String = "",
+    ): File {
+        val f = File(dir, name).apply { parentFile?.mkdirs() }
+        JarOutputStream(f.outputStream()).use { out ->
+            out.putNextEntry(ZipEntry("META-INF/MANIFEST.MF"))
+            out.write(("Manifest-Version: 1.0\r\nMain-Class: $mainClass\r\nClass-Path: $classPath\r\n$extraManifest\r\n").toByteArray())
+            out.closeEntry()
+            if (installer) {
+                out.putNextEntry(ZipEntry("install_profile.json"))
+                out.write("{}".toByteArray())
+                out.closeEntry()
+            }
+        }
+        return f
+    }
+
+    @Test
+    fun legacyForge1710And1165_installVerificationAndLaunchFallbackWork() {
+        // 1.7.10：同时存在 installer.jar、无关 forge-tools.jar、minecraft_server.1.7.10.jar 与 forge universal jar
+        val dir17 = tmp.newFolder("forge-1710")
+        jarWithClassPath(dir17, "installer.jar", "net.minecraftforge.installer.SimpleInstaller", "x.jar", installer = true)
+        File(dir17, "tool-dep.jar").writeText("fixture")
+        jarWithClassPath(dir17, "forge-tools.jar", "com.example.ToolsMain", "tool-dep.jar")
+        jarWith(dir17, "minecraft_server.1.7.10.jar", "net.minecraft.server.MinecraftServer")
+        val universal = jarWithClassPath(
+            dir17,
+            "forge-1.7.10-10.13.4.1614-1.7.10-universal.jar",
+            "cpw.mods.fml.relauncher.ServerLaunchWrapper",
+            "libraries/net/minecraft/launchwrapper/1.12/launchwrapper-1.12.jar minecraft_server.1.7.10.jar",
+        )
+        // 无关 forge-tools.jar 和依赖缺失 / 零字节依赖绝不能误判为已安装
+        assertFalse(LaunchSpecBuilder.isForgeFamilyInstalled(dir17, ServerType.FORGE, "1.7.10", "10.13.4.1614"))
+        val lw = File(dir17, "libraries/net/minecraft/launchwrapper/1.12/launchwrapper-1.12.jar").apply {
+            parentFile?.mkdirs(); writeText("")
+        }
+        assertFalse(LaunchSpecBuilder.isForgeFamilyInstalled(dir17, ServerType.FORGE, "1.7.10", "10.13.4.1614"))
+        lw.writeText("fixture")
+
+        assertTrue(LaunchSpecBuilder.isForgeFamilyInstalled(dir17, ServerType.FORGE, "1.7.10", "10.13.4.1614"))
+        // 实例声明为不匹配的 MC 版本时绝不误用 1.7.10 JAR
+        assertFalse(LaunchSpecBuilder.isForgeFamilyInstalled(dir17, ServerType.FORGE, "1.12.2", "14.23.5.2859"))
+        assertFalse(LaunchSpecBuilder.isForgeFamilyInstalled(dir17, ServerType.NEOFORGE, "1.7.10", "10.13.4.1614"))
+        val home8 = File(tmp.root, "jre/arm64-v8a/8").apply { mkdirs() }
+        val built17 = LaunchSpecBuilder.build(instance(ServerType.FORGE, "1.7.10", 8).copy(coreVersion = "10.13.4.1614"), dir17, home8)
+        assertEquals(null, built17.error)
+        val spec17 = built17.spec!!
+        assertEquals("cpw.mods.fml.relauncher.ServerLaunchWrapper", spec17.mainClass)
+        assertEquals(8, spec17.javaMajor)
+        assertEquals(
+            listOf(universal.absolutePath, lw.absolutePath, File(dir17, "minecraft_server.1.7.10.jar").absolutePath).joinToString(":"),
+            spec17.classpath,
+        )
+        assertEquals(listOf("nogui"), spec17.args)
+
+        // 1.16.5：ServerMain 形态，缺 processor 生成的 patched server / universal jar 时不能算已安装
+        val dir16 = tmp.newFolder("forge-1165")
+        val extra = File(dir16, "libraries/net/minecraft/server/1.16.5/server-1.16.5-extra.jar").apply {
+            parentFile?.mkdirs(); writeText("fixture")
+        }
+        val jar16 = jarWithClassPath(
+            dir16,
+            "forge-1.16.5-36.2.34.jar",
+            "net.minecraftforge.server.ServerMain",
+            "libraries/net/minecraft/server/1.16.5/server-1.16.5-extra.jar",
+            extraManifest = "ServerLaunchArgs: --gameDir . --launchTarget fmlserver --fml.forgeVersion 36.2.34 --fml.mcVersion 1.16.5 --fml.forgeGroup net.minecraftforge\r\n",
+        )
+        assertFalse(LaunchSpecBuilder.isForgeFamilyInstalled(dir16, ServerType.FORGE, "1.16.5", "36.2.34"))
+        File(dir16, "libraries/net/minecraftforge/forge/1.16.5-36.2.34/forge-1.16.5-36.2.34-universal.jar").apply {
+            parentFile?.mkdirs(); writeText("fixture")
+        }
+        assertFalse(LaunchSpecBuilder.isForgeFamilyInstalled(dir16, ServerType.FORGE, "1.16.5", "36.2.34"))
+        File(dir16, "libraries/net/minecraftforge/forge/1.16.5-36.2.34/forge-1.16.5-36.2.34-server.jar").apply {
+            parentFile?.mkdirs(); writeText("fixture")
+        }
+        assertTrue(LaunchSpecBuilder.isForgeFamilyInstalled(dir16, ServerType.FORGE, "1.16.5", "36.2.34"))
+        val built16 = LaunchSpecBuilder.build(instance(ServerType.FORGE, "1.16.5", 8).copy(coreVersion = "36.2.34"), dir16, home8)
+        assertEquals(null, built16.error)
+        assertEquals("net.minecraftforge.server.ServerMain", built16.spec!!.mainClass)
+        assertEquals(listOf(jar16.absolutePath, extra.absolutePath).joinToString(":"), built16.spec!!.classpath)
+    }
 }

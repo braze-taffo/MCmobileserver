@@ -267,6 +267,9 @@ object CoreApi {
 
     // ---------- Forge ----------
 
+    /** 支持通过官方安装器自动建服与启动的最低 Forge MC 版本 */
+    const val MIN_SUPPORTED_FORGE_MC = "1.7.10"
+
     suspend fun forgePromos(): Map<String, Pair<String, String>> {
         val root = json.parseToJsonElement(
             get("https://files.minecraftforge.net/net/minecraftforge/forge/promotions_slim.json"),
@@ -286,8 +289,49 @@ object CoreApi {
         return out
     }
 
-    fun forgeInstallerUrl(mcVersion: String, forgeVersion: String): String =
-        "https://maven.minecraftforge.net/net/minecraftforge/forge/$mcVersion-$forgeVersion/forge-$mcVersion-$forgeVersion-installer.jar"
+    /** 过滤出已适配的 Forge 版本（1.7.10+ 正式版，优先 recommended，缺省回退 latest）并按 MC 版本降序排列 */
+    fun supportedForgePromos(promos: Map<String, Pair<String, String>>): List<Pair<String, String>> {
+        val pureVersion = Regex("^\\d+(\\.\\d+)+$")
+        return promos.entries
+            .filter { (mc, pair) ->
+                pureVersion.matches(mc) &&
+                    McVersions.isRelease(mc) &&
+                    McVersions.isSupported(mc) &&
+                    McVersions.compare(mc, MIN_SUPPORTED_FORGE_MC) >= 0 &&
+                    (pair.first.isNotBlank() || pair.second.isNotBlank())
+            }
+            .map { (mc, pair) -> mc to pair.first.ifBlank { pair.second } }
+            .sortedWith { a, b -> McVersions.compare(b.first, a.first) }
+    }
+
+    /**
+     * 拼出 Forge 在官方 Maven 仓库中的完整构件版本号。
+     *
+     * 历史上部分旧版构建（1.7.10 / 1.8.9 / 1.9.4 / 1.10 等）的目录与文件名带分支后缀，
+     * 而 promotions_slim.json 只给出纯 forgeVersion；这里按实测 Maven 坐标精确补齐后缀。
+     */
+    fun forgeArtifactVersion(mcVersion: String, forgeVersion: String): String {
+        val cleanMc = mcVersion.trim()
+        val rawForge = forgeVersion.trim()
+        val cleanForge = rawForge.removePrefix("$cleanMc-")
+        val base = "$cleanMc-$cleanForge"
+        if ('-' in cleanForge) return base
+        val build = cleanForge.substringAfterLast('.').toIntOrNull()
+        val branch = when (cleanMc) {
+            "1.7.10" -> if (build != null && build >= 1300) "1.7.10" else null
+            "1.8.9" -> if (build != null && build >= 1890) "1.8.9" else null
+            "1.9.4" -> if (build != null && build >= 2052) "1.9.4" else null
+            "1.10" -> "1.10.0"
+            "1.9" -> if (cleanForge == "12.16.1.1938") "1.9.0" else null
+            else -> null
+        }
+        return if (branch != null) "$base-$branch" else base
+    }
+
+    fun forgeInstallerUrl(mcVersion: String, forgeVersion: String): String {
+        val artifact = forgeArtifactVersion(mcVersion, forgeVersion)
+        return "https://maven.minecraftforge.net/net/minecraftforge/forge/$artifact/forge-$artifact-installer.jar"
+    }
 
     // ---------- 数据类 ----------
 

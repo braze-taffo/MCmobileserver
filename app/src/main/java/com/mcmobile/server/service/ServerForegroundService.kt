@@ -294,6 +294,10 @@ class ServerForegroundService : Service() {
                 add("-Dstderr.encoding=UTF-8")
                 add("-Djava.awt.headless=true")
                 add("-Dlog4j2.formatMsgNoLookups=true")
+                // 控制台经管道接管（非 TTY）：禁用 TerminalConsoleAppender 的 JLine 终端探测，
+                // 避免旧版 JLine（如 Forge 1.16.5）探测失败清理时误关 fd 0，导致后续打开的 JAR
+                // 复用 fd 0 并被服务端当成控制台命令读入。
+                add("-Dterminal.jline=false")
                 val dataChannel = File(applicationInfo.nativeLibraryDir, "libdatachannel-java.so")
                 if (dataChannel.isFile) {
                     add("-Dlibdatachannel.native.datachannel-java.path=${dataChannel.absolutePath}")
@@ -314,6 +318,7 @@ class ServerForegroundService : Service() {
                 jvmOpts = opts.toTypedArray(),
                 args = s.args.toTypedArray(),
                 waitForThreads = s.waitForNonDaemonThreads,
+                javaMajor = s.javaMajor,
             )
             if (rc != 0) throw IllegalStateException("JVM 启动失败（rc=$rc）")
         } catch (t: Throwable) {

@@ -1,6 +1,8 @@
 package com.mcmobile.server.core
 
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
@@ -50,24 +52,47 @@ object CoreJarInspector {
         }
     }.getOrNull()
 
+    private fun JsonObject.optString(key: String): String? =
+        (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
+
     private fun fromInstallProfile(zip: ZipFile): Detected? {
         val obj = readEntry(zip, "install_profile.json")
-            ?.let { runCatching { json.parseToJsonElement(it).jsonObject }.getOrNull() }
+            ?.let { runCatching { json.parseToJsonElement(it) as? JsonObject }.getOrNull() }
             ?: return null
-        val mc = obj["minecraft"]?.jsonPrimitive?.content?.takeIf { MC_VERSION.matches(it) }
+        // 新版安装器（v2，1.12.2 较新构建及 1.13+）：顶层直接包含 minecraft / version
+        val topMc = obj.optString("minecraft")?.takeIf { MC_VERSION.matches(it) }
+        if (topMc != null) {
+            val raw = obj.optString("version")
+            val pathCoord = obj.optString("path")
+            val kind = when {
+                pathCoord?.contains("neoforged", ignoreCase = true) == true -> Kind.NEOFORGE
+                raw?.contains("neoforge", ignoreCase = true) == true -> Kind.NEOFORGE
+                else -> Kind.FORGE
+            }
+            // NeoForge 的 version 是 "neoforge-26.2.0.88"，Forge 的形如 "1.21.1-forge-52.0.1"
+            val core = when (kind) {
+                Kind.NEOFORGE -> raw?.substringAfter("neoforge-", raw)
+                    ?: pathCoord?.substringAfterLast(':')?.removePrefix("$topMc-")
+                else -> raw?.removePrefix("$topMc-")?.removePrefix("forge-")
+            }
+            return Detected(mcVersion = topMc, coreVersion = core, kind = kind)
+        }
+        // 旧版 Forge 安装器（v1，1.7.10 ~ 1.12.2 早期构建）：元数据嵌套在 install 对象下
+        val install = obj["install"] as? JsonObject ?: return null
+        val legacyMc = install.optString("minecraft")?.takeIf { MC_VERSION.matches(it) }
             ?: return null
-        val raw = obj["version"]?.jsonPrimitive?.content
-        val kind = when {
-            raw == null -> Kind.FORGE
-            raw.contains("neoforge", ignoreCase = true) -> Kind.NEOFORGE
-            else -> Kind.FORGE
+        val pathCoord = install.optString("path")?.substringAfterLast(':')
+        val rawVersion = install.optString("version")
+        val rawTarget = install.optString("target")
+        val core = when {
+            !pathCoord.isNullOrBlank() -> pathCoord.removePrefix("$legacyMc-").takeIf { it.isNotBlank() }
+            !rawVersion.isNullOrBlank() -> rawVersion.replace(Regex("(?i)^forge\\s+"), "")
+                .removePrefix("$legacyMc-").removePrefix("forge-").takeIf { it.isNotBlank() }
+            !rawTarget.isNullOrBlank() -> rawTarget.removePrefix("$legacyMc-")
+                .replace(Regex("(?i)^forge-?"), "").takeIf { it.isNotBlank() }
+            else -> null
         }
-        // NeoForge 的 version 是 "neoforge-26.2.0.88"，Forge 的形如 "1.21.1-forge-52.0.1"
-        val core = when (kind) {
-            Kind.NEOFORGE -> raw?.substringAfter("neoforge-", raw)
-            else -> raw?.removePrefix("$mc-")?.removePrefix("forge-")
-        }
-        return Detected(mcVersion = mc, coreVersion = core, kind = kind)
+        return Detected(mcVersion = legacyMc, coreVersion = core, kind = Kind.FORGE)
     }
 
     private fun fromInstallProperties(zip: ZipFile): Detected? {

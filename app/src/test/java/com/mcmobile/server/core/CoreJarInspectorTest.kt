@@ -129,6 +129,55 @@ class CoreJarInspectorTest {
     }
 
     @Test
+    fun legacyForgeInstallerV1_readsNestedInstallProfile() {
+        val jar = makeJar(
+            "forge-1.7.10-10.13.4.1614-1.7.10-installer.jar",
+            mapOf(
+                "install_profile.json" to """
+                    {
+                      "install": {
+                        "profileName": "Forge",
+                        "target": "1.7.10-Forge10.13.4.1614-1.7.10",
+                        "path": "net.minecraftforge:forge:1.7.10-10.13.4.1614-1.7.10",
+                        "version": "Forge 10.13.4.1614-1.7.10",
+                        "filePath": "forge-1.7.10-10.13.4.1614-1.7.10-universal.jar",
+                        "minecraft": "1.7.10"
+                      },
+                      "versionInfo": {
+                        "id": "1.7.10-Forge10.13.4.1614-1.7.10"
+                      }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val d = CoreJarInspector.detect(jar)!!
+        assertEquals("1.7.10", d.mcVersion)
+        assertEquals("10.13.4.1614-1.7.10", d.coreVersion)
+        assertEquals(CoreJarInspector.Kind.FORGE, d.kind)
+
+        // 异常非字符串字段（如 path 是数组）不应抛异常短路，应继续从 version 识别
+        val malformedField = makeJar(
+            "legacy-malformed.jar",
+            mapOf(
+                "install_profile.json" to """{"install":{"minecraft":"1.12.2","path":["bad"],"version":"Forge 14.23.5.2847"}}""",
+            ),
+        )
+        val dm = CoreJarInspector.detect(malformedField)!!
+        assertEquals("1.12.2", dm.mcVersion)
+        assertEquals("14.23.5.2847", dm.coreVersion)
+        assertEquals(CoreJarInspector.Kind.FORGE, dm.kind)
+
+        // NeoForge 1.20.1 早期使用 net.neoforged:forge 坐标但 version 含 forge 字样
+        val neoforge1201 = makeJar(
+            "neoforge-1.20.1.jar",
+            mapOf(
+                "install_profile.json" to """{"minecraft":"1.20.1","version":"1.20.1-forge-47.1.106","path":"net.neoforged:forge:1.20.1-47.1.106"}""",
+            ),
+        )
+        assertEquals(CoreJarInspector.Kind.NEOFORGE, CoreJarInspector.detect(neoforge1201)!!.kind)
+    }
+
+    @Test
     fun neoforgeInstaller_readsProfileVersion() {
         // NeoForge 的 version.json.id 是 "neoforge-26.2.0.88"，里面根本没有 MC 版本
         val jar = makeJar(

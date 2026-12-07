@@ -51,11 +51,27 @@ class ServerPackTest {
     }
     @Test fun legacyForgeUsesManifestClassPathAndJava8() {
         val root = temp.newFolder(); jar(root, "libraries/dependency.jar", "unused.Main")
-        jar(root, "forge-1.12.2.jar", "net.minecraftforge.fml.relauncher.ServerLaunchWrapper", "libraries/dependency.jar")
+        jar(root, "minecraft_server.1.12.2.jar", "net.minecraft.server.MinecraftServer")
+        jar(root, "forge-1.12.2.jar", "net.minecraftforge.fml.relauncher.ServerLaunchWrapper", "libraries/dependency.jar minecraft_server.1.12.2.jar")
+        val detected = ServerPack.inspect(root)
+        assertEquals(ServerType.FORGE, detected.type)
+        assertEquals("forge-1.12.2.jar", detected.launchJar)
+        assertEquals("1.12.2", detected.mcVersion)
+        assertEquals(8, detected.javaMajor)
         val inst = instance(root, ServerType.FORGE, "forge-1.12.2.jar").copy(mcVersion = "1.12.2", javaMajor = 8)
         ServerPack.verify(inst, root)
         val spec = LaunchSpecBuilder.build(inst, root, temp.root).spec!!
         assertEquals(8, spec.javaMajor); assertTrue(spec.classpath.contains(File(root, "libraries/dependency.jar").absolutePath))
+
+        // 重命名为 start.jar 的旧版 Forge 依然识别为 FORGE 且从 Class-Path 提取 1.12.2，不落为 Vanilla
+        val renamed = temp.newFolder(); jar(renamed, "libraries/dependency.jar", "unused.Main")
+        jar(renamed, "minecraft_server.1.12.2.jar", "net.minecraft.server.MinecraftServer")
+        jar(renamed, "start.jar", "net.minecraftforge.fml.relauncher.ServerLaunchWrapper", "libraries/dependency.jar minecraft_server.1.12.2.jar")
+        val renamedDetected = ServerPack.inspect(renamed)
+        assertEquals(ServerType.FORGE, renamedDetected.type)
+        assertEquals("start.jar", renamedDetected.launchJar)
+        assertEquals("1.12.2", renamedDetected.mcVersion)
+        assertEquals(8, renamedDetected.javaMajor)
     }
     @Test fun explicitEntryPointsCannotEscapeRoot() {
         val root = temp.newFolder(); val outer = File(root.parentFile, "outside.jar"); jar(root.parentFile, outer.name, "outside.Main")

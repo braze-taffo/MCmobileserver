@@ -55,6 +55,7 @@ typedef struct {
     int arg_count;
     /* main 返回后是否等非守护线程结束（见 LaunchSpec.waitForNonDaemonThreads） */
     jboolean wait_for_threads;
+    jint java_major;
 } launch_req;
 
 /* 回调类/方法在 nativeStart（有应用 classloader 上下文）时缓存为全局引用；
@@ -387,6 +388,22 @@ static void *thread_main(void *arg) {
     vm_args.options = options;
     vm_args.ignoreUnrecognized = JNI_FALSE;
 
+    /* Java 8（angelauramc-openjdk-build，arm64/x86_64 均存在）的 libnet.so 在
+     * JNI_OnLoad -> IPv6_supported 中会无条件执行一次 close(0)，把我们接管的 stdin 管道关掉。
+     * 在 JNI_CreateJavaVM 之前即用 F_DUPFD_CLOEXEC 备份原始 fd 0（兜住 agent premain
+     * 等在 VM 初始化期就触发网络类的场景），仅对 Java 8 在 VM 就绪后主动触发一次
+     * InetAddress.getLoopbackAddress() 让一次性 JNI_OnLoad 跑完，再原子恢复 fd 0。 */
+    int saved_stdin = -1;
+    if (req->java_major == 8) {
+        saved_stdin = fcntl(0, F_DUPFD_CLOEXEC, 3);
+        if (saved_stdin < 0) {
+            LOGE("backup stdin F_DUPFD_CLOEXEC failed: %s", strerror(errno));
+            free(options);
+            fail(req, -105);
+            return NULL;
+        }
+    }
+
     char note[4096];
     snprintf(note, sizeof(note), "creating JVM: main=%s opts=%d args=%d java_home=%s libjvm=%s",
              req->main_class, req->jvm_opt_count, req->arg_count, req->java_home,
@@ -400,11 +417,39 @@ static void *thread_main(void *arg) {
     capture_end(&cap);
     free(options);
     if (rc != JNI_OK || env == NULL) {
+        if (saved_stdin >= 0) close(saved_stdin);
         LOGE("JNI_CreateJavaVM failed: rc=%d env=%p", rc, env);
         /* 给 Kotlin 侧日志泵留出排空管道的时间 */
         usleep(500 * 1000);
         fail(req, -102);
         return NULL;
+    }
+
+    if (saved_stdin >= 0) {
+        jclass inet_cls = (*env)->FindClass(env, "java/net/InetAddress");
+        if (inet_cls != NULL) {
+            jmethodID get_loopback = (*env)->GetStaticMethodID(
+                    env, inet_cls, "getLoopbackAddress", "()Ljava/net/InetAddress;");
+            if (get_loopback != NULL) {
+                jobject addr = (*env)->CallStaticObjectMethod(env, inet_cls, get_loopback);
+                if (addr != NULL) (*env)->DeleteLocalRef(env, addr);
+            }
+            (*env)->DeleteLocalRef(env, inet_cls);
+        }
+        if ((*env)->ExceptionCheck(env)) {
+            (*env)->ExceptionClear(env);
+        }
+        int dup_rc;
+        do {
+            dup_rc = dup2(saved_stdin, 0);
+        } while (dup_rc < 0 && errno == EINTR);
+        int dup_err = errno;
+        close(saved_stdin);
+        if (dup_rc < 0) {
+            LOGE("restore stdin dup2 failed: %s", strerror(dup_err));
+            fail(req, -106);
+            return NULL;
+        }
     }
 
     char *main_name = to_internal_name(req->main_class);
@@ -482,7 +527,7 @@ JNIEXPORT jint JNICALL
 Java_com_mcmobile_server_core_launch_JvmLauncher_nativeStart(
         JNIEnv *env, jclass clazz,
         jstring libjvmPath, jstring javaHome, jstring mainClass, jstring initLogPath,
-        jobjectArray jvmOpts, jobjectArray args, jboolean waitForThreads) {
+        jobjectArray jvmOpts, jobjectArray args, jboolean waitForThreads, jint javaMajor) {
     (void) clazz;
     JavaVM *art_vm = NULL;
     if ((*env)->GetJavaVM(env, &art_vm) != JNI_OK || art_vm == NULL) {
@@ -519,6 +564,7 @@ Java_com_mcmobile_server_core_launch_JvmLauncher_nativeStart(
     req->jvm_opts = jstrarray(env, jvmOpts, &req->jvm_opt_count);
     req->args = jstrarray(env, args, &req->arg_count);
     req->wait_for_threads = waitForThreads;
+    req->java_major = javaMajor;
 
     /* mobile 构建的路径补丁可能依赖 JAVA_HOME 定位自身 */
     setenv("JAVA_HOME", req->java_home, 1);

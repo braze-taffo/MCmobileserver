@@ -1,6 +1,6 @@
 # MC Mobile Server
 
-当前正式版本为 v1.1.3，内置 FRP 可在同一节点同时运行 TCP 和 UDP 两条隧道。 [下载正式版](https://github.com/braze-taffo/MCmobileserver/releases/tag/v1.1.3) · [发行说明](docs/releases/v1.1.3.md)
+当前正式版本为 v1.1.5，新增 Forge 1.7.10+ 低版本全流程适配，并修复 Java 8 控制台输入管道与 Geyser NetherNet 兼容性问题。 [下载正式版](https://github.com/braze-taffo/MCmobileserver/releases/tag/v1.1.5) · [发行说明](docs/releases/v1.1.5.md)
 
 ## 开源协议
 

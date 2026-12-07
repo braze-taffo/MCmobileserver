@@ -33,6 +33,7 @@ object JvmLauncher {
         jvmOpts: Array<String>,
         args: Array<String>,
         waitForThreads: Boolean,
+        javaMajor: Int,
     ): Int
 
     /** 切换进程工作目录（android.system.Os 未暴露 chdir）。0 成功。 */

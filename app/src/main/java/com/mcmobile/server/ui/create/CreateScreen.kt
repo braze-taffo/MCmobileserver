@@ -142,7 +142,7 @@ private fun coreDescription(type: ServerType): String = when (type) {
     ServerType.FOLIA -> "区域化多线程，高并发（Paper 分支）"
     ServerType.PURPUR -> "Paper 增强分支，更多可调配置与优化（兼容 Paper 插件）"
     ServerType.FABRIC -> "轻量模组加载器"
-    ServerType.FORGE -> "老牌模组加载器（1.18+）"
+    ServerType.FORGE -> "老牌模组加载器（1.7.10+）"
     ServerType.NEOFORGE -> "新一代模组加载器（1.20.1+，含 26.x）"
 }
 
@@ -1392,10 +1392,8 @@ private fun produceVersionList(type: ServerType?, retryKey: Int): VersionListSta
                         VersionItem(mc, coreVersion = best, label = "NeoForge · MC $mc")
                     }
 
-                ServerType.FORGE -> CoreApi.forgePromos()
-                    .filterKeys { McVersions.isSupported(it) && McVersions.compare(it, "1.18") >= 0 }
-                    .map { (mc, pair) ->
-                        val v = pair.first.ifBlank { pair.second }
+                ServerType.FORGE -> CoreApi.supportedForgePromos(CoreApi.forgePromos())
+                    .map { (mc, v) ->
                         VersionItem(mc, coreVersion = v, label = "Forge · MC $mc（$v）")
                     }
             }.sortedWith { a, b -> McVersions.compare(b.mcVersion, a.mcVersion) }
